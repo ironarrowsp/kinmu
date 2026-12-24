@@ -1,4 +1,6 @@
 import type {
+  ApprovalChannelMode,
+  ApprovalNotification,
   AttendanceRecordWithMetrics,
   AuditLogEntry,
   BootstrapPayload,
@@ -246,6 +248,12 @@ export interface UpdateSettingsInput {
   reservationMode: ReservationMode;
   reservationApiUrl: string;
   reservationApiTokenAction: { kind: 'keep' } | { kind: 'set'; token: string } | { kind: 'clear' };
+  approvalChannelMode: ApprovalChannelMode;
+  slackWebhookUrl: string;
+  slackSigningSecretAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
+  lineTargetId: string;
+  lineChannelAccessTokenAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
+  lineChannelSecretAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
   adminPinAction: { kind: 'keep' } | { kind: 'set'; pin: string } | { kind: 'clear' };
 }
 
@@ -366,6 +374,25 @@ export function testReservationConnectionApi(
   adminPin: string | null,
 ): Promise<{ ok: boolean; source: ReservationMode; message: string; sampleCount: number }> {
   return requestJson('/api/integrations/reservations/test', {
+    method: 'POST',
+    adminPin,
+  });
+}
+
+export function resendLeaveNotificationApi(
+  requestId: string,
+  adminPin: string | null,
+): Promise<{ notification: ApprovalNotification }> {
+  return requestJson(`/api/leave-requests/${encodeURIComponent(requestId)}/notify`, {
+    method: 'POST',
+    adminPin,
+  });
+}
+
+export function testApprovalNotificationApi(
+  adminPin: string | null,
+): Promise<{ ok: boolean; channel: ApprovalChannelMode; message: string }> {
+  return requestJson('/api/integrations/notifications/test', {
     method: 'POST',
     adminPin,
   });

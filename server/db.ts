@@ -79,6 +79,12 @@ export function createDatabase(dbPath: string): DatabaseSync {
       reservation_mode TEXT NOT NULL DEFAULT 'mock' CHECK (reservation_mode IN ('mock', 'http', 'disabled')),
       reservation_api_url TEXT NOT NULL DEFAULT '',
       reservation_api_token TEXT,
+      approval_channel_mode TEXT NOT NULL DEFAULT 'mock' CHECK (approval_channel_mode IN ('none', 'mock', 'slack', 'line')),
+      slack_webhook_url TEXT NOT NULL DEFAULT '',
+      slack_signing_secret TEXT,
+      line_target_id TEXT NOT NULL DEFAULT '',
+      line_channel_access_token TEXT,
+      line_channel_secret TEXT,
       updated_at TEXT NOT NULL
     );
 
@@ -178,6 +184,20 @@ export function createDatabase(dbPath: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_reservation_date
       ON reservation_appointments(appointment_date);
+
+    CREATE TABLE IF NOT EXISTS approval_notifications (
+      id TEXT PRIMARY KEY,
+      leave_request_id TEXT NOT NULL REFERENCES leave_requests(id),
+      channel TEXT NOT NULL CHECK (channel IN ('mock', 'slack', 'line')),
+      delivery_status TEXT NOT NULL CHECK (delivery_status IN ('sent', 'failed')),
+      summary_text TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      error_message TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_approval_notifications_request
+      ON approval_notifications(leave_request_id, created_at);
   `);
 
   migrateClinicSettingsColumns(db);
@@ -217,6 +237,30 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
     {
       name: 'reservation_api_token',
       sql: 'ALTER TABLE clinic_settings ADD COLUMN reservation_api_token TEXT',
+    },
+    {
+      name: 'approval_channel_mode',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN approval_channel_mode TEXT NOT NULL DEFAULT 'mock'`,
+    },
+    {
+      name: 'slack_webhook_url',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN slack_webhook_url TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'slack_signing_secret',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN slack_signing_secret TEXT',
+    },
+    {
+      name: 'line_target_id',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN line_target_id TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'line_channel_access_token',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN line_channel_access_token TEXT',
+    },
+    {
+      name: 'line_channel_secret',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN line_channel_secret TEXT',
     },
   ];
 

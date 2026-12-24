@@ -9,6 +9,7 @@ import {
   fetchPaidLeaveLedger,
   fetchPaidLeaveOverview,
   grantPaidLeaveApi,
+  resendLeaveNotificationApi,
 } from '../api.ts';
 import {
   LeaveWarningPanel,
@@ -57,6 +58,18 @@ function formatDateTimeJa(iso: string): string {
     minute: '2-digit',
     hour12: false,
   }).format(new Date(Date.parse(iso)));
+}
+
+function getNotificationChannelShort(channel: 'mock' | 'slack' | 'line'): string {
+  if (channel === 'line') return 'LINE';
+  if (channel === 'slack') return 'Slack';
+  return 'テスト';
+}
+
+function getNotificationChannelFull(channel: 'mock' | 'slack' | 'line'): string {
+  if (channel === 'line') return 'LINE Messaging API';
+  if (channel === 'slack') return 'Slack';
+  return 'テスト通知（準備前シミュレーション）';
 }
 
 export function LeaveView({
@@ -110,6 +123,9 @@ export function LeaveView({
   const [ledgerTarget, setLedgerTarget] = useState<Staff | null>(null);
   const [ledgerEntries, setLedgerEntries] = useState<readonly PaidLeaveLedgerEntry[]>([]);
   const [ledgerLoading, setLedgerLoading] = useState(false);
+
+  const [notifItem, setNotifItem] = useState<LeaveRequestWithContext | null>(null);
+  const [resendingNotif, setResendingNotif] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -335,6 +351,36 @@ export function LeaveView({
     }
   };
 
+  const handleResendNotification = (item: LeaveRequestWithContext): void => {
+    ensureAdmin(async (pin) => {
+      setResendingNotif(true);
+      try {
+        const { notification } = await resendLeaveNotificationApi(item.request.id, pin);
+        await loadData();
+        setNotifItem((prev) => (prev ? { ...prev, latestNotification: notification } : null));
+        onNotify('LINE / Slack 通知を再送信しました。', 'success');
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setNotifItem(null);
+          onUnauthorized();
+          return;
+        }
+        onNotify(error instanceof Error ? error.message : '通知送信に失敗しました。', 'error');
+      } finally {
+        setResendingNotif(false);
+      }
+    });
+  };
+
+  const notificationChannelLabel =
+    settings.approvalChannelMode === 'line'
+      ? 'LINE'
+      : settings.approvalChannelMode === 'slack'
+        ? 'Slack'
+        : settings.approvalChannelMode === 'mock'
+          ? 'テスト通知（準備前シミュレーション）'
+          : 'オフ';
+
   return (
     <div className="settings-stack">
       <section aria-label="有給・休暇申請と承認">
@@ -343,7 +389,8 @@ export function LeaveView({
             <h2 className="section-title">有給・休暇管理</h2>
             <p className="section-desc">
               有給休暇は{settings.paidLeaveNoticeDays}日以上前（本日申請なら{' '}
-              <strong>{earliestPaidDate}</strong> 以降）に申請し、管理者の承認を得ます。
+              <strong>{earliestPaidDate}</strong> 以降）に申請すると、管理者へ通知（現在:{' '}
+              <strong>{notificationChannelLabel}</strong>）され承認・却下が行えます。
             </p>
           </div>
           <button type="button" className="btn btn-primary" onClick={() => openApplyModal()}>
@@ -402,6 +449,7 @@ export function LeaveView({
                   <th>状態</th>
                   <th>理由</th>
                   <th>警告・確認事項</th>
+                  <th>通知</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -457,8 +505,33 @@ export function LeaveView({
                           <span className="hint">なし</span>
                         )}
                       </td>
+                      <td data-label="通知">
+                        {item.latestNotification ? (
+                          <span
+                            className={`badge ${
+                              item.latestNotification.deliveryStatus === 'sent'
+                                ? 'badge-clocked_out'
+                                : 'badge-danger'
+                            }`}
+                          >
+                            {getNotificationChannelShort(item.latestNotification.channel)}
+                            {item.latestNotification.deliveryStatus === 'sent'
+                              ? '通知済'
+                              : '送信失敗'}
+                          </span>
+                        ) : (
+                          <span className="hint">未送信</span>
+                        )}
+                      </td>
                       <td data-label="操作">
                         <div className="action-group">
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setNotifItem(item)}
+                          >
+                            通知内容
+                          </button>
                           {request.status.kind === 'pending' ? (
                             <>
                               <button
@@ -895,6 +968,103 @@ export function LeaveView({
               </div>
             ) : null}
           </form>
+        ) : null}
+      </ModalDialog>
+
+      <ModalDialog
+        open={notifItem !== null}
+        title="LINE / Slack 承認通知プレビュー"
+        onClose={() => setNotifItem(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setNotifItem(null)}
+            >
+              閉じる
+            </button>
+            {notifItem && settings.approvalChannelMode !== 'none' ? (
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={resendingNotif}
+                onClick={() => handleResendNotification(notifItem)}
+              >
+                {resendingNotif ? '送信中...' : '再通知を送る'}
+              </button>
+            ) : null}
+          </>
+        }
+      >
+        {notifItem ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            {notifItem.latestNotification ? (
+              <>
+                <div className="status-box">
+                  <span
+                    className={`badge ${
+                      notifItem.latestNotification.deliveryStatus === 'sent'
+                        ? 'badge-clocked_out'
+                        : 'badge-danger'
+                    }`}
+                  >
+                    {getNotificationChannelFull(notifItem.latestNotification.channel)}
+                  </span>
+                  <span className="hint">
+                    {formatDateTimeJa(notifItem.latestNotification.createdAt)}
+                  </span>
+                </div>
+                {notifItem.latestNotification.errorMessage ? (
+                  <div className="inline-alert">{notifItem.latestNotification.errorMessage}</div>
+                ) : null}
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '0.9rem',
+                    borderRadius: '10px',
+                    background: '#f8fafc',
+                    border: '1px solid var(--border)',
+                    whiteSpace: 'pre-wrap',
+                    fontSize: '0.88rem',
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {notifItem.latestNotification.summaryText}
+                </pre>
+              </>
+            ) : (
+              <div className="inline-info">
+                この申請はまだ通知が送信されていません。LINE / Slack を設定して「再通知を送る」で送信できます。
+              </div>
+            )}
+
+            {notifItem.request.status.kind === 'pending' ? (
+              <div className="action-group">
+                {(['approve', 'reject'] as const).map((simMode) => (
+                  <button
+                    key={simMode}
+                    type="button"
+                    className={simMode === 'approve' ? 'btn btn-primary' : 'btn btn-outline'}
+                    onClick={() =>
+                      ensureAdmin(() => {
+                        const target = notifItem;
+                        setNotifItem(null);
+                        setDecidingItem(target);
+                        setDecisionMode(simMode);
+                        setDecisionNote(
+                          simMode === 'approve' ? 'チャット確認後に承認' : 'チャット確認後に却下',
+                        );
+                        setDecisionError(null);
+                      })
+                    }
+                  >
+                    {simMode === 'approve' ? '承認する（シミュレート）' : '却下する（シミュレート）'}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </ModalDialog>
 

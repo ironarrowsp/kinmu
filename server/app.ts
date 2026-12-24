@@ -36,7 +36,7 @@ import {
   getRawRecordsByMonth,
   getRecordsForDate,
   getSettings,
-  getSettingsWithToken,
+  getSettingsWithSecrets,
   grantPaidLeave,
   listAttendanceByMonth,
   listAuditLogs,
@@ -48,11 +48,18 @@ import {
   precheckLeaveRequest,
   punchAttendance,
   requireAdminAccess,
+  resendLeaveNotification,
   syncLocalReservations,
   updateSettings,
   updateStaff,
   verifyAdminPin,
 } from './repository.ts';
+import {
+  replyLineMessage,
+  sendTestApprovalNotification,
+  verifyLineSignature,
+  verifySlackSignature,
+} from './notificationAdapter.ts';
 import { testReservationConnection } from './reservationAdapter.ts';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -82,7 +89,7 @@ function sendError(res: ServerResponse, status: number, code: string, message: s
   sendJson(res, status, { error: { code, message } });
 }
 
-function readJsonBody(req: IncomingMessage): Promise<unknown> {
+function readRawBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolvePromise, rejectPromise) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -98,18 +105,7 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
     });
 
     req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw.trim()) {
-        resolvePromise({});
-        return;
-      }
-      try {
-        resolvePromise(JSON.parse(raw));
-      } catch {
-        rejectPromise(
-          new DomainError('VALIDATION_ERROR', 400, 'JSON形式が正しくありません。'),
-        );
-      }
+      resolvePromise(Buffer.concat(chunks).toString('utf8'));
     });
 
     req.on('error', (error) => {
@@ -117,6 +113,42 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
     });
   });
 }
+
+function parseJsonOrThrow(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new DomainError('VALIDATION_ERROR', 400, 'JSON形式が正しくありません。');
+  }
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const raw = await readRawBody(req);
+  if (!raw.trim()) {
+    return {};
+  }
+  return parseJsonOrThrow(raw);
+}
+
+const slackPayloadSchema = z.object({
+  user: z.object({ username: z.string().optional(), name: z.string().optional() }).optional(),
+  actions: z.array(
+    z.object({
+      action_id: z.string(),
+      value: z.string().optional(),
+    }),
+  ),
+});
+
+const lineWebhookSchema = z.object({
+  events: z.array(
+    z.object({
+      type: z.string(),
+      replyToken: z.string().optional(),
+      postback: z.object({ data: z.string() }).optional(),
+    }),
+  ),
+});
 
 function getHeaderPin(req: IncomingMessage): string | undefined {
   const header = req.headers['x-admin-pin'];
@@ -155,10 +187,11 @@ export interface ServerAppOptions {
   readonly db: DatabaseSync;
   readonly staticDir?: string;
   readonly clock?: () => IsoTimestamp;
+  readonly lineApiBaseUrl?: string;
 }
 
 export function createServerApp(options: ServerAppOptions): Server {
-  const { db, staticDir } = options;
+  const { db, staticDir, lineApiBaseUrl } = options;
   const clock = options.clock ?? (() => new Date().toISOString() as IsoTimestamp);
 
   return createServer(async (req, res) => {
@@ -354,8 +387,23 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       if (method === 'POST' && pathname === '/api/leave-requests') {
         const body = createLeaveRequestSchema.parse(await readJsonBody(req));
-        const created = await createLeaveRequest(db, body, today, now);
+        const created = await createLeaveRequest(db, body, today, now, lineApiBaseUrl);
         sendJson(res, 201, created);
+        return;
+      }
+
+      const notifyMatch = pathname.match(/^\/api\/leave-requests\/([^/]+)\/notify$/);
+      if (method === 'POST' && notifyMatch?.[1]) {
+        requireAdminAccess(db, adminPinHeader);
+        const requestId = leaveRequestIdSchema.parse(decodeURIComponent(notifyMatch[1]));
+        const notification = await resendLeaveNotification(
+          db,
+          requestId,
+          today,
+          now,
+          lineApiBaseUrl,
+        );
+        sendJson(res, 200, { notification });
         return;
       }
 
@@ -429,7 +477,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       if (method === 'POST' && pathname === '/api/integrations/reservations/test') {
         requireAdminAccess(db, adminPinHeader);
-        const { settings, reservationApiToken } = getSettingsWithToken(db);
+        const { settings, reservationApiToken } = getSettingsWithSecrets(db);
         const result = await testReservationConnection({
           db,
           settings,
@@ -437,6 +485,163 @@ export function createServerApp(options: ServerAppOptions): Server {
           today,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/integrations/notifications/test') {
+        requireAdminAccess(db, adminPinHeader);
+        const { settings, notificationSecrets } = getSettingsWithSecrets(db);
+        const result = await sendTestApprovalNotification({
+          settings,
+          secrets: notificationSecrets,
+          lineApiBaseUrl,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/webhooks/slack/actions') {
+        const { notificationSecrets } = getSettingsWithSecrets(db);
+        const signingSecret = notificationSecrets.slackSigningSecret;
+        if (!signingSecret) {
+          sendError(res, 503, 'NOT_CONFIGURED', 'Slack Signing Secretが設定されていません。');
+          return;
+        }
+        const rawBody = await readRawBody(req);
+        const timestampHeader =
+          typeof req.headers['x-slack-request-timestamp'] === 'string'
+            ? req.headers['x-slack-request-timestamp']
+            : undefined;
+        const signatureHeader =
+          typeof req.headers['x-slack-signature'] === 'string'
+            ? req.headers['x-slack-signature']
+            : undefined;
+        if (
+          !verifySlackSignature({
+            signingSecret,
+            timestampHeader,
+            signatureHeader,
+            rawBody,
+            nowMs: Date.parse(now),
+          })
+        ) {
+          sendError(res, 401, 'UNAUTHORIZED', 'Slack署名の検証に失敗しました。');
+          return;
+        }
+
+        const params = new URLSearchParams(rawBody);
+        const payloadRaw = params.get('payload');
+        if (!payloadRaw) {
+          sendError(res, 400, 'VALIDATION_ERROR', 'Slack payloadが見つかりません。');
+          return;
+        }
+        const payload = slackPayloadSchema.parse(parseJsonOrThrow(payloadRaw));
+        const action = payload.actions[0];
+        if (!action || !action.value) {
+          sendError(res, 400, 'VALIDATION_ERROR', 'アクション情報が不足しています。');
+          return;
+        }
+        const decision =
+          action.action_id === 'kinmu_leave_approve'
+            ? 'approve'
+            : action.action_id === 'kinmu_leave_reject'
+              ? 'reject'
+              : null;
+        if (!decision) {
+          sendError(res, 400, 'VALIDATION_ERROR', '未対応のアクションです。');
+          return;
+        }
+        const requestId = leaveRequestIdSchema.parse(action.value);
+        const actorName = payload.user?.name || payload.user?.username || 'Slack管理者';
+        const updated = await decideLeaveRequest(
+          db,
+          requestId,
+          { decision, actor: `${actorName}(Slack)`, decisionNote: 'Slackから操作' },
+          today,
+          now,
+        );
+        sendJson(res, 200, {
+          replace_original: false,
+          text: `${updated.staff.name}さんの${updated.request.targetDate}の休暇申請を${
+            decision === 'approve' ? '承認' : '却下'
+          }しました（操作者: ${actorName}）。`,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/webhooks/line') {
+        const { notificationSecrets } = getSettingsWithSecrets(db);
+        const channelSecret = notificationSecrets.lineChannelSecret;
+        if (!channelSecret) {
+          sendError(res, 503, 'NOT_CONFIGURED', 'LINE Channel Secretが設定されていません。');
+          return;
+        }
+        const rawBody = await readRawBody(req);
+        const signatureHeader =
+          typeof req.headers['x-line-signature'] === 'string'
+            ? req.headers['x-line-signature']
+            : undefined;
+        if (
+          !verifyLineSignature({
+            channelSecret,
+            signatureHeader,
+            rawBody,
+          })
+        ) {
+          sendError(res, 401, 'UNAUTHORIZED', 'LINE署名の検証に失敗しました。');
+          return;
+        }
+
+        const body = lineWebhookSchema.parse(parseJsonOrThrow(rawBody));
+        let processed = 0;
+        for (const event of body.events) {
+          if (event.type !== 'postback' || !event.postback?.data) continue;
+          const postbackParams = new URLSearchParams(event.postback.data);
+          const actionParam = postbackParams.get('action');
+          const requestIdParam = postbackParams.get('requestId');
+          if (
+            (actionParam !== 'approve' && actionParam !== 'reject') ||
+            !requestIdParam
+          ) {
+            continue;
+          }
+          const requestId = leaveRequestIdSchema.parse(requestIdParam);
+          let replyText: string;
+          try {
+            const updated = await decideLeaveRequest(
+              db,
+              requestId,
+              {
+                decision: actionParam,
+                actor: 'LINE管理者',
+                decisionNote: 'LINEから操作',
+              },
+              today,
+              now,
+            );
+            replyText = `${updated.staff.name}さんの${updated.request.targetDate}の休暇申請を${
+              actionParam === 'approve' ? '承認' : '却下'
+            }しました。`;
+            processed += 1;
+          } catch (error) {
+            if (!(error instanceof DomainError)) {
+              process.stderr.write(`LINE webhook event error for ${requestId}: ${String(error)}\n`);
+            }
+            replyText =
+              error instanceof DomainError
+                ? error.message
+                : '休暇申請の更新に失敗しました。';
+          }
+          if (event.replyToken && notificationSecrets.lineChannelAccessToken) {
+            await replyLineMessage({
+              channelAccessToken: notificationSecrets.lineChannelAccessToken,
+              replyToken: event.replyToken,
+              text: replyText,
+              lineApiBaseUrl,
+            });
+          }
+        }
+        sendJson(res, 200, { ok: true, processed });
         return;
       }
 

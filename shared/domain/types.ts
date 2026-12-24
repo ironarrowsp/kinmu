@@ -3,6 +3,7 @@ export type AttendanceRecordId = string & { readonly __brand: 'AttendanceRecordI
 export type AuditLogId = string & { readonly __brand: 'AuditLogId' };
 export type LeaveRequestId = string & { readonly __brand: 'LeaveRequestId' };
 export type PaidLeaveLedgerId = string & { readonly __brand: 'PaidLeaveLedgerId' };
+export type ApprovalNotificationId = string & { readonly __brand: 'ApprovalNotificationId' };
 export type IsoDate = string & { readonly __brand: 'IsoDate' };
 export type IsoTimestamp = string & { readonly __brand: 'IsoTimestamp' };
 export type TimeHHMM = string & { readonly __brand: 'TimeHHMM' };
@@ -124,6 +125,29 @@ export const RESERVATION_MODE_LABELS: Record<ReservationMode, string> = {
   http: '外部予約管理アプリ（HTTP API連携）',
   disabled: '連携しない',
 };
+
+export const APPROVAL_CHANNEL_MODES = ['none', 'mock', 'slack', 'line'] as const;
+export type ApprovalChannelMode = (typeof APPROVAL_CHANNEL_MODES)[number];
+
+export const APPROVAL_CHANNEL_LABELS: Record<ApprovalChannelMode, string> = {
+  none: '通知しない（アプリ内承認のみ）',
+  mock: 'テスト通知（準備前シミュレーション）',
+  slack: 'Slack（Block Kit承認ボタン）',
+  line: 'LINE Messaging API（Flex承認ボタン）',
+};
+
+export const APPROVAL_DELIVERY_STATUSES = ['sent', 'failed'] as const;
+export type ApprovalDeliveryStatus = (typeof APPROVAL_DELIVERY_STATUSES)[number];
+
+export interface ApprovalNotification {
+  readonly id: ApprovalNotificationId;
+  readonly leaveRequestId: LeaveRequestId;
+  readonly channel: Exclude<ApprovalChannelMode, 'none'>;
+  readonly deliveryStatus: ApprovalDeliveryStatus;
+  readonly summaryText: string;
+  readonly errorMessage: string | null;
+  readonly createdAt: IsoTimestamp;
+}
 
 export const LEAVE_REQUEST_STATUS_LABELS: Record<LeaveRequestStatus['kind'], string> = {
   pending: '承認待ち',
@@ -247,6 +271,7 @@ export interface LeaveRequestWithContext {
   readonly request: LeaveRequest;
   readonly staff: Staff;
   readonly precheck: LeavePrecheckResult;
+  readonly latestNotification: ApprovalNotification | null;
 }
 
 export interface PaidLeaveLedgerEntry {
@@ -284,6 +309,12 @@ export interface ClinicSettings {
   readonly reservationMode: ReservationMode;
   readonly reservationApiUrl: string;
   readonly reservationApiHasToken: boolean;
+  readonly approvalChannelMode: ApprovalChannelMode;
+  readonly slackWebhookUrl: string;
+  readonly slackHasSigningSecret: boolean;
+  readonly lineTargetId: string;
+  readonly lineHasChannelAccessToken: boolean;
+  readonly lineHasChannelSecret: boolean;
   readonly updatedAt: IsoTimestamp;
 }
 

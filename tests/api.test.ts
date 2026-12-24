@@ -6,11 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServerApp } from '../server/app.ts';
-import {
-  createDatabase,
-  seedDemoDataIfEmpty,
-  seedLeaveAndReservationsIfEmpty,
-} from '../server/db.ts';
+import { createDatabase, seedDemoDataIfEmpty, seedLeaveAndReservationsIfEmpty } from '../server/db.ts';
+import { computeLineSignature, computeSlackSignature } from '../server/notificationAdapter.ts';
 import type {
   AttendanceRecordWithMetrics,
   AuditLogEntry,
@@ -447,11 +444,216 @@ describe('API integration', () => {
         expect(row?.paid_leave_notice_days).toBe(30);
         expect(row?.min_staff_per_day).toBe(4);
         expect(row?.reservation_mode).toBe('mock');
+        const notifRow = migrated
+          .prepare('SELECT approval_channel_mode FROM clinic_settings WHERE id = 1')
+          .get();
+        expect(notifRow?.approval_channel_mode).toBe('mock');
       } finally {
         migrated.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends Slack notification and approves leave request via signed Slack webhook', async () => {
+    let capturedSlackBody = '';
+    const mockSlack = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        capturedSlackBody = Buffer.concat(chunks).toString('utf8');
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok');
+      });
+    });
+    await new Promise<void>((resolve) => mockSlack.listen(0, resolve));
+    const slackPort = (mockSlack.address() as AddressInfo).port;
+    const signingSecret = 'test-slack-signing-secret';
+
+    try {
+      const settingsRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clinicName: 'さくら歯科クリニック',
+          morningStart: '09:00',
+          morningEnd: '13:00',
+          afternoonStart: '14:30',
+          afternoonEnd: '18:30',
+          dailyOvertimeThresholdMinutes: 480,
+          paidLeaveNoticeDays: 30,
+          minStaffPerDay: 4,
+          minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
+          reservationMode: 'mock',
+          reservationApiUrl: '',
+          reservationApiTokenAction: { kind: 'keep' },
+          approvalChannelMode: 'slack',
+          slackWebhookUrl: `http://127.0.0.1:${slackPort}/webhook`,
+          slackSigningSecretAction: { kind: 'set', value: signingSecret },
+          lineTargetId: '',
+          lineChannelAccessTokenAction: { kind: 'keep' },
+          lineChannelSecretAction: { kind: 'keep' },
+          adminPinAction: { kind: 'keep' },
+        }),
+      });
+      expect(settingsRes.status).toBe(200);
+
+      const createRes = await fetch(`${baseUrl}/api/leave-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          staffId: 'staff-takahashi',
+          targetDate: '2027-01-25',
+          leaveType: 'paid_leave',
+          reason: 'Slackテスト申請',
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as LeaveRequestWithContext;
+      expect(created.latestNotification?.channel).toBe('slack');
+      expect(created.latestNotification?.deliveryStatus).toBe('sent');
+      expect(capturedSlackBody).toContain('山田 太郎');
+      expect(capturedSlackBody).toContain('kinmu_leave_approve');
+
+      const slackActionPayload = JSON.stringify({
+        user: { username: 'director' },
+        actions: [{ action_id: 'kinmu_leave_approve', value: created.request.id }],
+      });
+      const formBody = new URLSearchParams({ payload: slackActionPayload }).toString();
+      const ts = String(Math.floor(Date.parse(currentNow) / 1000));
+
+      const badSigRes = await fetch(`${baseUrl}/api/webhooks/slack/actions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Slack-Request-Timestamp': ts,
+          'X-Slack-Signature': 'v0=invalid',
+        },
+        body: formBody,
+      });
+      expect(badSigRes.status).toBe(401);
+
+      const validSig = computeSlackSignature(signingSecret, ts, formBody);
+      const okRes = await fetch(`${baseUrl}/api/webhooks/slack/actions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Slack-Request-Timestamp': ts,
+          'X-Slack-Signature': validSig,
+        },
+        body: formBody,
+      });
+      expect(okRes.status).toBe(200);
+      const okBody = (await okRes.json()) as { text: string };
+      expect(okBody.text).toContain('承認しました');
+
+      const bootAfter = (await (await fetch(`${baseUrl}/api/bootstrap`)).json()) as BootstrapPayload;
+      const takahashi = bootAfter.staff.find((s) => s.id === 'staff-takahashi');
+      expect(takahashi?.paidLeaveBalance).toBe(11);
+    } finally {
+      await new Promise<void>((resolve) => mockSlack.close(() => resolve()));
+    }
+  });
+
+  it('sends LINE push flex message and processes signed postback webhook with reply', async () => {
+    const receivedPaths: string[] = [];
+    const receivedBodies: string[] = [];
+    const mockLine = createServer((req, res) => {
+      receivedPaths.push(req.url ?? '');
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        receivedBodies.push(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => mockLine.listen(0, resolve));
+    const linePort = (mockLine.address() as AddressInfo).port;
+
+    const lineDb = createDatabase(':memory:');
+    seedDemoDataIfEmpty(lineDb, currentNow);
+    seedLeaveAndReservationsIfEmpty(lineDb, currentNow);
+    const lineServer = createServerApp({
+      db: lineDb,
+      clock: () => currentNow,
+      lineApiBaseUrl: `http://127.0.0.1:${linePort}`,
+    });
+    await new Promise<void>((resolve) => lineServer.listen(0, resolve));
+    const appPort = (lineServer.address() as AddressInfo).port;
+    const appUrl = `http://127.0.0.1:${appPort}`;
+    const channelSecret = 'test-line-secret';
+
+    try {
+      await fetch(`${appUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clinicName: 'さくら歯科クリニック',
+          morningStart: '09:00',
+          morningEnd: '13:00',
+          afternoonStart: '14:30',
+          afternoonEnd: '18:30',
+          dailyOvertimeThresholdMinutes: 480,
+          paidLeaveNoticeDays: 30,
+          minStaffPerDay: 4,
+          minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
+          reservationMode: 'mock',
+          reservationApiUrl: '',
+          reservationApiTokenAction: { kind: 'keep' },
+          approvalChannelMode: 'line',
+          slackWebhookUrl: '',
+          slackSigningSecretAction: { kind: 'keep' },
+          lineTargetId: 'Cgroup123456',
+          lineChannelAccessTokenAction: { kind: 'set', value: 'line-token-abc' },
+          lineChannelSecretAction: { kind: 'set', value: channelSecret },
+          adminPinAction: { kind: 'keep' },
+        }),
+      });
+
+      const createRes = await fetch(`${appUrl}/api/leave-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          staffId: 'staff-takahashi',
+          targetDate: '2027-01-25',
+          leaveType: 'paid_leave',
+          reason: 'LINEテスト申請',
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as LeaveRequestWithContext;
+      expect(created.latestNotification?.channel).toBe('line');
+      expect(created.latestNotification?.deliveryStatus).toBe('sent');
+      expect(receivedPaths).toContain('/v2/bot/message/push');
+      expect(receivedBodies[0]).toContain('Cgroup123456');
+
+      const webhookBody = JSON.stringify({
+        events: [
+          {
+            type: 'postback',
+            replyToken: 'reply-token-xyz',
+            postback: { data: `action=reject&requestId=${created.request.id}` },
+          },
+        ],
+      });
+      const lineSig = computeLineSignature(channelSecret, webhookBody);
+      const webhookRes = await fetch(`${appUrl}/api/webhooks/line`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Line-Signature': lineSig,
+        },
+        body: webhookBody,
+      });
+      expect(webhookRes.status).toBe(200);
+      expect(receivedPaths).toContain('/v2/bot/message/reply');
+      expect(receivedBodies[1]).toContain('却下しました');
+    } finally {
+      await new Promise<void>((resolve) => lineServer.close(() => resolve()));
+      lineDb.close();
+      await new Promise<void>((resolve) => mockLine.close(() => resolve()));
     }
   });
 });

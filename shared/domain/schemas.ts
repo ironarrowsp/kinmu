@@ -6,11 +6,13 @@ import {
   isYearMonthString,
 } from './time.ts';
 import {
+  APPROVAL_CHANNEL_MODES,
   EMPLOYMENT_TYPES,
   LEAVE_TYPES,
   PUNCH_ACTIONS,
   RESERVATION_MODES,
   STAFF_ROLES,
+  type ApprovalNotificationId,
   type AttendanceRecordId,
   type AuditLogId,
   type IsoDate,
@@ -51,6 +53,18 @@ export const paidLeaveLedgerIdSchema = z
   .min(1)
   .max(64)
   .transform((value) => value as PaidLeaveLedgerId);
+
+export const approvalNotificationIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .transform((value) => value as ApprovalNotificationId);
+
+const secretActionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('keep') }),
+  z.object({ kind: z.literal('set'), value: z.string().trim().min(1).max(500) }),
+  z.object({ kind: z.literal('clear') }),
+]);
 
 export const isoDateSchema = z
   .string()
@@ -297,6 +311,12 @@ export const updateSettingsSchema = z.object({
       z.object({ kind: z.literal('clear') }),
     ])
     .default({ kind: 'keep' }),
+  approvalChannelMode: z.enum(APPROVAL_CHANNEL_MODES).default('mock'),
+  slackWebhookUrl: z.string().trim().max(500).default(''),
+  slackSigningSecretAction: secretActionSchema.default({ kind: 'keep' }),
+  lineTargetId: z.string().trim().max(128).default(''),
+  lineChannelAccessTokenAction: secretActionSchema.default({ kind: 'keep' }),
+  lineChannelSecretAction: secretActionSchema.default({ kind: 'keep' }),
   adminPinAction: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('keep') }),
     z.object({ kind: z.literal('set'), pin: pinSchema }),

@@ -5,18 +5,22 @@ import {
   fetchAllStaff,
   fetchLocalReservations,
   syncLocalReservationsApi,
+  testApprovalNotificationApi,
   testReservationConnectionApi,
   updateSettingsRequest,
   updateStaffRequest,
 } from '../api.ts';
 import { ModalDialog } from '../components/ModalDialog.tsx';
 import {
+  APPROVAL_CHANNEL_LABELS,
+  APPROVAL_CHANNEL_MODES,
   EMPLOYMENT_TYPES,
   EMPLOYMENT_TYPE_LABELS,
   RESERVATION_MODES,
   RESERVATION_MODE_LABELS,
   STAFF_ROLES,
   STAFF_ROLE_LABELS,
+  type ApprovalChannelMode,
   type ClinicSettings,
   type EmploymentType,
   type IsoDate,
@@ -96,6 +100,21 @@ export function SettingsView({
   const [newReservationToken, setNewReservationToken] = useState('');
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [approvalChannelMode, setApprovalChannelMode] = useState<ApprovalChannelMode>(
+    settings.approvalChannelMode,
+  );
+  const [slackWebhookUrl, setSlackWebhookUrl] = useState(settings.slackWebhookUrl);
+  const [slackSecretMode, setSlackSecretMode] = useState<'keep' | 'set' | 'clear'>('keep');
+  const [newSlackSecret, setNewSlackSecret] = useState('');
+  const [lineTargetId, setLineTargetId] = useState(settings.lineTargetId);
+  const [lineTokenMode, setLineTokenMode] = useState<'keep' | 'set' | 'clear'>('keep');
+  const [newLineToken, setNewLineToken] = useState('');
+  const [lineSecretMode, setLineSecretMode] = useState<'keep' | 'set' | 'clear'>('keep');
+  const [newLineSecret, setNewLineSecret] = useState('');
+  const [testingNotif, setTestingNotif] = useState(false);
+  const [notifTestResult, setNotifTestResult] = useState<{ ok: boolean; message: string } | null>(
+    null,
+  );
   const [localAppointments, setLocalAppointments] = useState<readonly ReservationAppointment[]>([]);
   const [aptDate, setAptDate] = useState('');
   const [aptStart, setAptStart] = useState('10:00');
@@ -124,6 +143,9 @@ export function SettingsView({
     setMinRoleReceptionist(String(settings.minStaffByRole.receptionist));
     setReservationMode(settings.reservationMode);
     setReservationApiUrl(settings.reservationApiUrl);
+    setApprovalChannelMode(settings.approvalChannelMode);
+    setSlackWebhookUrl(settings.slackWebhookUrl);
+    setLineTargetId(settings.lineTargetId);
   }, [settings]);
 
   const loadReservations = useCallback(async () => {
@@ -289,6 +311,13 @@ export function SettingsView({
             ? ({ kind: 'clear' } as const)
             : ({ kind: 'keep' } as const);
 
+      const toSecretAction = (mode: 'keep' | 'set' | 'clear', value: string) =>
+        mode === 'set' && value.trim()
+          ? ({ kind: 'set', value: value.trim() } as const)
+          : mode === 'clear'
+            ? ({ kind: 'clear' } as const)
+            : ({ kind: 'keep' } as const);
+
       await updateSettingsRequest(
         {
           clinicName,
@@ -308,6 +337,12 @@ export function SettingsView({
           reservationMode,
           reservationApiUrl,
           reservationApiTokenAction,
+          approvalChannelMode,
+          slackWebhookUrl,
+          slackSigningSecretAction: toSecretAction(slackSecretMode, newSlackSecret),
+          lineTargetId,
+          lineChannelAccessTokenAction: toSecretAction(lineTokenMode, newLineToken),
+          lineChannelSecretAction: toSecretAction(lineSecretMode, newLineSecret),
           adminPinAction,
         },
         adminPin,
@@ -322,7 +357,14 @@ export function SettingsView({
       setNewAdminPin('');
       setReservationTokenMode('keep');
       setNewReservationToken('');
+      setSlackSecretMode('keep');
+      setNewSlackSecret('');
+      setLineTokenMode('keep');
+      setNewLineToken('');
+      setLineSecretMode('keep');
+      setNewLineSecret('');
       setConnResult(null);
+      setNotifTestResult(null);
       await onDataChanged();
       onNotify('医院設定を保存しました。', 'success');
     } catch (error) {
@@ -690,6 +732,184 @@ export function SettingsView({
               style={{ marginBottom: '1rem' }}
             >
               {connResult.message}
+            </div>
+          ) : null}
+
+          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
+            <div className="field" style={{ flex: 1, minWidth: '240px' }}>
+              <label htmlFor="set-notif-mode">有給承認のLINE / Slack 通知連携</label>
+              <select
+                id="set-notif-mode"
+                value={approvalChannelMode}
+                onChange={(event) =>
+                  setApprovalChannelMode(event.target.value as ApprovalChannelMode)
+                }
+              >
+                {APPROVAL_CHANNEL_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {APPROVAL_CHANNEL_LABELS[mode]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {approvalChannelMode === 'slack' ? (
+              <>
+                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
+                  <label htmlFor="set-slack-url">Slack Incoming Webhook URL</label>
+                  <input
+                    id="set-slack-url"
+                    type="url"
+                    value={slackWebhookUrl}
+                    onChange={(event) => setSlackWebhookUrl(event.target.value)}
+                    placeholder="https://hooks.slack.com/services/..."
+                  />
+                </div>
+                <div className="field" style={{ minWidth: '200px' }}>
+                  <label htmlFor="set-slack-sec-mode">
+                    Signing Secret（現在: {settings.slackHasSigningSecret ? '設定済' : '未設定'}）
+                  </label>
+                  <select
+                    id="set-slack-sec-mode"
+                    value={slackSecretMode}
+                    onChange={(event) =>
+                      setSlackSecretMode(event.target.value as 'keep' | 'set' | 'clear')
+                    }
+                  >
+                    <option value="keep">現在の設定を維持</option>
+                    <option value="set">新しい値を設定</option>
+                    <option value="clear">解除</option>
+                  </select>
+                </div>
+                {slackSecretMode === 'set' ? (
+                  <div className="field" style={{ minWidth: '200px' }}>
+                    <label htmlFor="set-slack-sec">Signing Secret</label>
+                    <input
+                      id="set-slack-sec"
+                      type="password"
+                      value={newSlackSecret}
+                      onChange={(event) => setNewSlackSecret(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="hint" style={{ width: '100%' }}>
+                  Slack Interactivity Request URL:{' '}
+                  <code>{`${window.location.origin}/api/webhooks/slack/actions`}</code>
+                </div>
+              </>
+            ) : null}
+
+            {approvalChannelMode === 'line' ? (
+              <>
+                <div className="field" style={{ flex: 1, minWidth: '220px' }}>
+                  <label htmlFor="set-line-target">通知先ID（User / Group ID）</label>
+                  <input
+                    id="set-line-target"
+                    type="text"
+                    value={lineTargetId}
+                    onChange={(event) => setLineTargetId(event.target.value)}
+                    placeholder="Uxxxx / Cxxxx"
+                  />
+                </div>
+                <div className="field" style={{ minWidth: '210px' }}>
+                  <label htmlFor="set-line-tok-mode">
+                    Channel Access Token（{settings.lineHasChannelAccessToken ? '設定済' : '未設定'}）
+                  </label>
+                  <select
+                    id="set-line-tok-mode"
+                    value={lineTokenMode}
+                    onChange={(event) =>
+                      setLineTokenMode(event.target.value as 'keep' | 'set' | 'clear')
+                    }
+                  >
+                    <option value="keep">現在の設定を維持</option>
+                    <option value="set">新しい値を設定</option>
+                    <option value="clear">解除</option>
+                  </select>
+                </div>
+                {lineTokenMode === 'set' ? (
+                  <div className="field" style={{ minWidth: '210px' }}>
+                    <label htmlFor="set-line-tok">Channel Access Token</label>
+                    <input
+                      id="set-line-tok"
+                      type="password"
+                      value={newLineToken}
+                      onChange={(event) => setNewLineToken(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="field" style={{ minWidth: '200px' }}>
+                  <label htmlFor="set-line-sec-mode">
+                    Channel Secret（{settings.lineHasChannelSecret ? '設定済' : '未設定'}）
+                  </label>
+                  <select
+                    id="set-line-sec-mode"
+                    value={lineSecretMode}
+                    onChange={(event) =>
+                      setLineSecretMode(event.target.value as 'keep' | 'set' | 'clear')
+                    }
+                  >
+                    <option value="keep">現在の設定を維持</option>
+                    <option value="set">新しい値を設定</option>
+                    <option value="clear">解除</option>
+                  </select>
+                </div>
+                {lineSecretMode === 'set' ? (
+                  <div className="field" style={{ minWidth: '200px' }}>
+                    <label htmlFor="set-line-sec">Channel Secret</label>
+                    <input
+                      id="set-line-sec"
+                      type="password"
+                      value={newLineSecret}
+                      onChange={(event) => setNewLineSecret(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="hint" style={{ width: '100%' }}>
+                  LINE Messaging API Webhook URL:{' '}
+                  <code>{`${window.location.origin}/api/webhooks/line`}</code>
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          <div className="action-group" style={{ marginBottom: '1rem' }}>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={testingNotif}
+              onClick={async () => {
+                setTestingNotif(true);
+                setNotifTestResult(null);
+                try {
+                  const res = await testApprovalNotificationApi(adminPin);
+                  setNotifTestResult({ ok: res.ok, message: res.message });
+                } catch (error) {
+                  if (error instanceof ApiError && error.status === 401) {
+                    onUnauthorized();
+                    return;
+                  }
+                  setNotifTestResult({
+                    ok: false,
+                    message: error instanceof Error ? error.message : 'テスト通知に失敗しました。',
+                  });
+                } finally {
+                  setTestingNotif(false);
+                }
+              }}
+            >
+              {testingNotif ? '送信中...' : 'テスト通知を送信'}
+            </button>
+            <span className="hint">LINE / Slack 準備前は「テスト通知」モードのまま承認フローを確認できます。</span>
+          </div>
+
+          {notifTestResult ? (
+            <div
+              className={notifTestResult.ok ? 'inline-success' : 'inline-alert'}
+              role="status"
+              style={{ marginBottom: '1rem' }}
+            >
+              {notifTestResult.message}
             </div>
           ) : null}
 

@@ -3,7 +3,7 @@ import { ApiError, punchStaff } from '../api.ts';
 import { ModalDialog } from '../components/ModalDialog.tsx';
 import { PinPad } from '../components/PinPad.tsx';
 import { getAvailableActions } from '../../shared/domain/stateMachine.ts';
-import { formatMinutesJa, toJstHHMM } from '../../shared/domain/time.ts';
+import { toJstHHMM } from '../../shared/domain/time.ts';
 import {
   EMPLOYMENT_TYPE_LABELS,
   LEAVE_TYPE_LABELS,
@@ -246,9 +246,6 @@ export function KioskView({
                 </div>
                 <div className="staff-time-row">
                   <span>{getTimeSummaryText(status)}</span>
-                  {entry && entry.metrics.workMinutes > 0 ? (
-                    <strong>実働 {formatMinutesJa(entry.metrics.workMinutes)}</strong>
-                  ) : null}
                 </div>
               </button>
             );

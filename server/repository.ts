@@ -8,6 +8,7 @@ import {
   isPaidLeaveType,
 } from '../shared/domain/leaveWarnings.ts';
 import {
+  approvalNotificationIdSchema,
   attendanceRecordIdSchema,
   auditLogIdSchema,
   isoDateSchema,
@@ -33,11 +34,14 @@ import {
 import { applyPunch } from '../shared/domain/stateMachine.ts';
 import { diffMinutes, fromJstDateAndTime, toJstDate } from '../shared/domain/time.ts';
 import {
+  APPROVAL_CHANNEL_MODES,
+  APPROVAL_DELIVERY_STATUSES,
   EMPLOYMENT_TYPES,
   LEAVE_TYPES,
   PAID_LEAVE_LEDGER_KINDS,
   RESERVATION_MODES,
   STAFF_ROLES,
+  type ApprovalNotification,
   type AttendanceRecord,
   type AttendanceRecordId,
   type AttendanceRecordWithMetrics,
@@ -61,6 +65,10 @@ import {
   type YearMonth,
 } from '../shared/domain/types.ts';
 import { hashPin, verifyPinHash, withTransaction } from './db.ts';
+import {
+  sendLeaveApprovalNotification,
+  type NotificationSecrets,
+} from './notificationAdapter.ts';
 import {
   fetchStaffAppointmentsForDate,
   mapLocalReservationRow,
@@ -97,7 +105,23 @@ const settingsRowSchema = z.object({
   reservation_mode: z.enum(RESERVATION_MODES),
   reservation_api_url: z.string(),
   reservation_api_token: z.string().nullable(),
+  approval_channel_mode: z.enum(APPROVAL_CHANNEL_MODES),
+  slack_webhook_url: z.string(),
+  slack_signing_secret: z.string().nullable(),
+  line_target_id: z.string(),
+  line_channel_access_token: z.string().nullable(),
+  line_channel_secret: z.string().nullable(),
   updated_at: isoTimestampSchema,
+});
+
+const approvalNotificationRowSchema = z.object({
+  id: approvalNotificationIdSchema,
+  leave_request_id: leaveRequestIdSchema,
+  channel: z.enum(['mock', 'slack', 'line']),
+  delivery_status: z.enum(APPROVAL_DELIVERY_STATUSES),
+  summary_text: z.string(),
+  error_message: z.string().nullable(),
+  created_at: isoTimestampSchema,
 });
 
 const leaveRequestRowSchema = z.object({
@@ -206,6 +230,7 @@ function getSettingsInternal(db: DatabaseSync): {
   settings: ClinicSettings;
   adminPinHash: string | null;
   reservationApiToken: string | null;
+  notificationSecrets: NotificationSecrets;
 } {
   const row = db.prepare('SELECT * FROM clinic_settings WHERE id = 1').get();
   if (!row) {
@@ -229,10 +254,21 @@ function getSettingsInternal(db: DatabaseSync): {
       reservationMode: parsed.reservation_mode,
       reservationApiUrl: parsed.reservation_api_url,
       reservationApiHasToken: parsed.reservation_api_token !== null,
+      approvalChannelMode: parsed.approval_channel_mode,
+      slackWebhookUrl: parsed.slack_webhook_url,
+      slackHasSigningSecret: parsed.slack_signing_secret !== null,
+      lineTargetId: parsed.line_target_id,
+      lineHasChannelAccessToken: parsed.line_channel_access_token !== null,
+      lineHasChannelSecret: parsed.line_channel_secret !== null,
       updatedAt: parsed.updated_at,
     },
     adminPinHash: parsed.admin_pin_hash,
     reservationApiToken: parsed.reservation_api_token,
+    notificationSecrets: {
+      slackSigningSecret: parsed.slack_signing_secret,
+      lineChannelAccessToken: parsed.line_channel_access_token,
+      lineChannelSecret: parsed.line_channel_secret,
+    },
   };
 }
 
@@ -240,15 +276,47 @@ export function getSettings(db: DatabaseSync): ClinicSettings {
   return getSettingsInternal(db).settings;
 }
 
-export function getSettingsWithToken(db: DatabaseSync): {
+export function getSettingsWithSecrets(db: DatabaseSync): {
   settings: ClinicSettings;
   reservationApiToken: string | null;
+  notificationSecrets: NotificationSecrets;
 } {
   const internal = getSettingsInternal(db);
   return {
     settings: internal.settings,
     reservationApiToken: internal.reservationApiToken,
+    notificationSecrets: internal.notificationSecrets,
   };
+}
+
+function applySecretAction(
+  current: string | null,
+  action: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' },
+): string | null {
+  if (action.kind === 'set') return action.value;
+  if (action.kind === 'clear') return null;
+  return current;
+}
+
+function assertHttpUrlIfPresent(rawUrl: string, label: string): void {
+  if (rawUrl.length === 0) return;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new DomainError(
+      'VALIDATION_ERROR',
+      400,
+      `${label}は http:// または https:// で指定してください。`,
+    );
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new DomainError(
+      'VALIDATION_ERROR',
+      400,
+      `${label}は http:// または https:// で指定してください。`,
+    );
+  }
 }
 
 export function verifyAdminPin(db: DatabaseSync, pin: string): boolean {
@@ -287,25 +355,25 @@ export function updateSettings(
       nextApiToken = null;
     }
 
-    if (input.reservationMode === 'http' && input.reservationApiUrl.length > 0) {
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(input.reservationApiUrl);
-      } catch {
-        throw new DomainError(
-          'VALIDATION_ERROR',
-          400,
-          '外部予約アプリAPIのURLは http:// または https:// で指定してください。',
-        );
-      }
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        throw new DomainError(
-          'VALIDATION_ERROR',
-          400,
-          '外部予約アプリAPIのURLは http:// または https:// で指定してください。',
-        );
-      }
+    if (input.reservationMode === 'http') {
+      assertHttpUrlIfPresent(input.reservationApiUrl, '外部予約アプリAPIのURL');
     }
+    if (input.approvalChannelMode === 'slack') {
+      assertHttpUrlIfPresent(input.slackWebhookUrl, 'Slack Incoming Webhook URL');
+    }
+
+    const nextSlackSecret = applySecretAction(
+      current.notificationSecrets.slackSigningSecret,
+      input.slackSigningSecretAction,
+    );
+    const nextLineToken = applySecretAction(
+      current.notificationSecrets.lineChannelAccessToken,
+      input.lineChannelAccessTokenAction,
+    );
+    const nextLineSecret = applySecretAction(
+      current.notificationSecrets.lineChannelSecret,
+      input.lineChannelSecretAction,
+    );
 
     db.prepare(
       `UPDATE clinic_settings
@@ -322,6 +390,12 @@ export function updateSettings(
            reservation_mode = ?,
            reservation_api_url = ?,
            reservation_api_token = ?,
+           approval_channel_mode = ?,
+           slack_webhook_url = ?,
+           slack_signing_secret = ?,
+           line_target_id = ?,
+           line_channel_access_token = ?,
+           line_channel_secret = ?,
            updated_at = ?
        WHERE id = 1`,
     ).run(
@@ -338,6 +412,12 @@ export function updateSettings(
       input.reservationMode,
       input.reservationApiUrl,
       nextApiToken,
+      input.approvalChannelMode,
+      input.slackWebhookUrl,
+      nextSlackSecret,
+      input.lineTargetId,
+      nextLineToken,
+      nextLineSecret,
       now,
     );
 
@@ -885,6 +965,59 @@ export async function precheckLeaveRequest(
   });
 }
 
+function getLatestNotificationsMap(
+  db: DatabaseSync,
+): Map<string, ApprovalNotification> {
+  const rows = db
+    .prepare(
+      `SELECT id, leave_request_id, channel, delivery_status, summary_text, error_message, created_at
+       FROM approval_notifications
+       ORDER BY created_at DESC`,
+    )
+    .all();
+  const latestByRequest = new Map<string, ApprovalNotification>();
+  for (const row of rows) {
+    const parsed = approvalNotificationRowSchema.parse(row);
+    if (latestByRequest.has(parsed.leave_request_id)) continue;
+    latestByRequest.set(parsed.leave_request_id, {
+      id: parsed.id,
+      leaveRequestId: parsed.leave_request_id,
+      channel: parsed.channel,
+      deliveryStatus: parsed.delivery_status,
+      summaryText: parsed.summary_text,
+      errorMessage: parsed.error_message,
+      createdAt: parsed.created_at,
+    });
+  }
+  return latestByRequest;
+}
+
+function getLatestNotificationForRequest(
+  db: DatabaseSync,
+  requestId: LeaveRequestId,
+): ApprovalNotification | null {
+  const row = db
+    .prepare(
+      `SELECT id, leave_request_id, channel, delivery_status, summary_text, error_message, created_at
+       FROM approval_notifications
+       WHERE leave_request_id = ?
+       ORDER BY created_at DESC
+       LIMIT 1`,
+    )
+    .get(requestId);
+  if (!row) return null;
+  const parsed = approvalNotificationRowSchema.parse(row);
+  return {
+    id: parsed.id,
+    leaveRequestId: parsed.leave_request_id,
+    channel: parsed.channel,
+    deliveryStatus: parsed.delivery_status,
+    summaryText: parsed.summary_text,
+    errorMessage: parsed.error_message,
+    createdAt: parsed.created_at,
+  };
+}
+
 export async function listLeaveRequests(
   db: DatabaseSync,
   options: {
@@ -907,6 +1040,7 @@ export async function listLeaveRequests(
   const staffMap = new Map(listStaff(db).map((member) => [member.id, member]));
   const activeStaff = listStaff(db, { activeOnly: true });
   const { settings, reservationApiToken } = getSettingsInternal(db);
+  const latestNotifications = getLatestNotificationsMap(db);
 
   const results: LeaveRequestWithContext[] = [];
   for (const row of rows) {
@@ -941,7 +1075,8 @@ export async function listLeaveRequests(
       reservationResult,
     });
 
-    results.push({ request, staff, precheck });
+    const latestNotification = latestNotifications.get(request.id) ?? null;
+    results.push({ request, staff, precheck, latestNotification });
   }
 
   return results;
@@ -952,6 +1087,7 @@ export async function createLeaveRequest(
   input: z.infer<typeof createLeaveRequestSchema>,
   today: IsoDate,
   now: IsoTimestamp,
+  lineApiBaseUrl?: string,
 ): Promise<LeaveRequestWithContext> {
   const { staff, pinHash } = getStaffInternal(db, input.staffId);
   if (!staff.isActive) {
@@ -1023,7 +1159,58 @@ export async function createLeaveRequest(
   });
 
   const request = getLeaveRequestInternal(db, requestId);
-  return { request, staff, precheck };
+  const { settings, notificationSecrets } = getSettingsInternal(db);
+  const latestNotification = await sendLeaveApprovalNotification({
+    db,
+    settings,
+    secrets: notificationSecrets,
+    request,
+    staff,
+    precheck,
+    now,
+    lineApiBaseUrl,
+  });
+  return { request, staff, precheck, latestNotification };
+}
+
+export async function resendLeaveNotification(
+  db: DatabaseSync,
+  requestId: LeaveRequestId,
+  today: IsoDate,
+  now: IsoTimestamp,
+  lineApiBaseUrl?: string,
+): Promise<ApprovalNotification> {
+  const request = getLeaveRequestInternal(db, requestId);
+  const { staff } = getStaffInternal(db, request.staffId);
+  const { settings, notificationSecrets } = getSettingsInternal(db);
+  if (settings.approvalChannelMode === 'none') {
+    throw new DomainError(
+      'VALIDATION_ERROR',
+      400,
+      '通知連携がオフになっています。設定画面でテスト通知 / Slack / LINE を選択してください。',
+    );
+  }
+  const precheck = await precheckLeaveRequest(db, {
+    staffId: request.staffId,
+    targetDate: request.targetDate,
+    leaveType: request.leaveType,
+    today,
+    excludeRequestId: request.id,
+  });
+  const notification = await sendLeaveApprovalNotification({
+    db,
+    settings,
+    secrets: notificationSecrets,
+    request,
+    staff,
+    precheck,
+    now,
+    lineApiBaseUrl,
+  });
+  if (!notification) {
+    throw new DomainError('VALIDATION_ERROR', 400, '通知の送信設定が有効になっていません。');
+  }
+  return notification;
 }
 
 export async function decideLeaveRequest(
@@ -1170,7 +1357,8 @@ export async function decideLeaveRequest(
   });
 
   const request = getLeaveRequestInternal(db, requestId);
-  return { request, staff: updatedStaff, precheck };
+  const latestNotification = getLatestNotificationForRequest(db, requestId);
+  return { request, staff: updatedStaff, precheck, latestNotification };
 }
 
 export function cancelLeaveRequest(

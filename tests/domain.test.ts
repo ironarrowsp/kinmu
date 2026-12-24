@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import {
+  computeLineSignature,
+  computeSlackSignature,
+  verifyLineSignature,
+  verifySlackSignature,
+} from '../server/notificationAdapter.ts';
 import { aggregateMonthlySummary, calculateDayMetrics } from '../shared/domain/calculation.ts';
 import { buildDailyDetailCsv, buildMonthlySummaryCsv } from '../shared/domain/csv.ts';
 import { evaluateLeaveRequest } from '../shared/domain/leaveWarnings.ts';
@@ -31,6 +37,12 @@ const baseSettings: ClinicSettings = {
   reservationMode: 'mock',
   reservationApiUrl: '',
   reservationApiHasToken: false,
+  approvalChannelMode: 'mock',
+  slackWebhookUrl: '',
+  slackHasSigningSecret: false,
+  lineTargetId: '',
+  lineHasChannelAccessToken: false,
+  lineHasChannelSecret: false,
   updatedAt: '2026-12-01T00:00:00.000Z' as IsoTimestamp,
 };
 
@@ -461,5 +473,61 @@ describe('leaveWarnings', () => {
       reservationResult: { ok: false, source: 'http', error: 'タイムアウトしました' },
     });
     expect(syncFailed.warnings.map((w) => w.kind)).toContain('reservation_sync_unavailable');
+  });
+});
+
+describe('notification signatures', () => {
+  it('verifies Slack signatures and rejects tampered or stale requests', () => {
+    const secret = 'slack-secret-xyz';
+    const rawBody = 'payload=%7B%22actions%22%3A%5B%5D%7D';
+    const ts = '1798070000';
+    const validSig = computeSlackSignature(secret, ts, rawBody);
+
+    expect(
+      verifySlackSignature({
+        signingSecret: secret,
+        timestampHeader: ts,
+        signatureHeader: validSig,
+        rawBody,
+        nowMs: 1798070050 * 1000,
+      }),
+    ).toBe(true);
+
+    expect(
+      verifySlackSignature({
+        signingSecret: secret,
+        timestampHeader: ts,
+        signatureHeader: validSig,
+        rawBody: `${rawBody}tampered`,
+        nowMs: 1798070050 * 1000,
+      }),
+    ).toBe(false);
+
+    expect(
+      verifySlackSignature({
+        signingSecret: secret,
+        timestampHeader: ts,
+        signatureHeader: validSig,
+        rawBody,
+        nowMs: 1798071000 * 1000,
+      }),
+    ).toBe(false);
+  });
+
+  it('verifies LINE signatures and rejects tampered payloads', () => {
+    const secret = 'line-channel-secret';
+    const rawBody = JSON.stringify({ events: [] });
+    const validSig = computeLineSignature(secret, rawBody);
+
+    expect(
+      verifyLineSignature({ channelSecret: secret, signatureHeader: validSig, rawBody }),
+    ).toBe(true);
+    expect(
+      verifyLineSignature({
+        channelSecret: secret,
+        signatureHeader: validSig,
+        rawBody: '{"events":[1]}',
+      }),
+    ).toBe(false);
   });
 });
