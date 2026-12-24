@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import {
   ApiError,
+  checkLeaveRequest,
   fetchAttendance,
   fetchAuditLogs,
   submitCorrection,
 } from '../api.ts';
+import { LeaveWarningPanel } from '../components/LeaveWarningPanel.tsx';
 import { ModalDialog } from '../components/ModalDialog.tsx';
 import { isActionableAnomaly } from '../../shared/domain/calculation.ts';
 import {
@@ -22,6 +24,7 @@ import {
   type AttendanceRecordWithMetrics,
   type AuditLogEntry,
   type IsoDate,
+  type LeavePrecheckResult,
   type LeaveType,
   type Staff,
   type StaffId,
@@ -104,6 +107,37 @@ export function AttendanceView({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [auditLogs, setAuditLogs] = useState<readonly AuditLogEntry[]>([]);
+  const [leavePrecheck, setLeavePrecheck] = useState<LeavePrecheckResult | null>(null);
+  const [leavePrecheckError, setLeavePrecheckError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!modalOpen || mode !== 'leave' || !formStaffId || !formDate) {
+      setLeavePrecheck(null);
+      setLeavePrecheckError(null);
+      return;
+    }
+    let active = true;
+    setLeavePrecheckError(null);
+    checkLeaveRequest({
+      staffId: formStaffId as StaffId,
+      date: formDate as IsoDate,
+      leaveType,
+    })
+      .then((res) => {
+        if (active) setLeavePrecheck(res.precheck);
+      })
+      .catch((error) => {
+        if (active) {
+          setLeavePrecheck(null);
+          setLeavePrecheckError(
+            error instanceof Error ? error.message : '予約・人員チェックに失敗しました。',
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [modalOpen, mode, formStaffId, formDate, leaveType]);
 
   const loadAttendance = useCallback(async () => {
     setLoading(true);
@@ -615,19 +649,28 @@ export function AttendanceView({
               </div>
             </>
           ) : (
-            <div className="field" style={{ marginBottom: '0.9rem' }}>
-              <label htmlFor="corr-leave">休暇種別</label>
-              <select
-                id="corr-leave"
-                value={leaveType}
-                onChange={(event) => setLeaveType(event.target.value as LeaveType)}
-              >
-                {LEAVE_TYPES.map((type) => (
-                  <option key={type} value={type}>
-                    {LEAVE_TYPE_LABELS[type]}
-                  </option>
-                ))}
-              </select>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '0.9rem' }}>
+              <div className="field">
+                <label htmlFor="corr-leave">休暇種別</label>
+                <select
+                  id="corr-leave"
+                  value={leaveType}
+                  onChange={(event) => setLeaveType(event.target.value as LeaveType)}
+                >
+                  {LEAVE_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {LEAVE_TYPE_LABELS[type]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {leavePrecheckError ? (
+                <div className="inline-alert" role="alert">
+                  {leavePrecheckError}
+                </div>
+              ) : leavePrecheck && leavePrecheck.warnings.length > 0 ? (
+                <LeaveWarningPanel warnings={leavePrecheck.warnings} />
+              ) : null}
             </div>
           )}
 

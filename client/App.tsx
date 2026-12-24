@@ -6,15 +6,17 @@ import { ToastHost, type ToastMessage, type ToastTone } from './components/Toast
 import { initFormValidationAria } from './utils/formAria.ts';
 import { AttendanceView } from './views/AttendanceView.tsx';
 import { KioskView } from './views/KioskView.tsx';
+import { LeaveView } from './views/LeaveView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { SummaryView } from './views/SummaryView.tsx';
 import { toJstYearMonth } from '../shared/domain/time.ts';
 import type { BootstrapPayload, YearMonth } from '../shared/domain/types.ts';
 
-type TabKey = 'kiosk' | 'attendance' | 'summary' | 'settings';
+type TabKey = 'kiosk' | 'leave' | 'attendance' | 'summary' | 'settings';
 
 const NAV_ITEMS: readonly { key: TabKey; label: string; protected: boolean }[] = [
   { key: 'kiosk', label: '打刻', protected: false },
+  { key: 'leave', label: '有給・休暇管理', protected: false },
   { key: 'attendance', label: '勤怠一覧・修正', protected: true },
   { key: 'summary', label: '月次集計・CSV', protected: true },
   { key: 'settings', label: '設定', protected: true },
@@ -30,6 +32,8 @@ export function App() {
 
   const [unlockedAdminPin, setUnlockedAdminPin] = useState<string | null>(null);
   const [pendingTab, setPendingTab] = useState<TabKey | null>(null);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const pendingActionRef = useRef<((pin: string) => void) | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
@@ -74,7 +78,9 @@ export function App() {
   const handleSelectTab = (tab: TabKey): void => {
     const navItem = NAV_ITEMS.find((item) => item.key === tab);
     if (navItem?.protected && bootstrap?.settings.adminPinEnabled && !unlockedAdminPin) {
+      pendingActionRef.current = null;
       setPendingTab(tab);
+      setPinModalOpen(true);
       setPinInput('');
       setPinError(null);
       return;
@@ -82,11 +88,27 @@ export function App() {
     setActiveTab(tab);
   };
 
+  const requestAdminUnlock = useCallback((onUnlocked: (pin: string) => void) => {
+    pendingActionRef.current = onUnlocked;
+    setPendingTab(null);
+    setPinModalOpen(true);
+    setPinInput('');
+    setPinError(null);
+  }, []);
+
   const handleUnauthorized = useCallback(() => {
     setUnlockedAdminPin(null);
     setActiveTab('kiosk');
     notify('管理者PINの認証が必要です。', 'error');
   }, [notify]);
+
+  const closePinModal = (): void => {
+    setPinModalOpen(false);
+    setPendingTab(null);
+    pendingActionRef.current = null;
+    setPinInput('');
+    setPinError(null);
+  };
 
   const handleUnlockSubmit = async (): Promise<void> => {
     if (pinInput.length !== 4) {
@@ -97,11 +119,16 @@ export function App() {
     setPinError(null);
     try {
       await verifyAdminPinRequest(pinInput);
-      setUnlockedAdminPin(pinInput);
-      const next = pendingTab ?? 'attendance';
-      setPendingTab(null);
-      setPinInput('');
-      setActiveTab(next);
+      const verifiedPin = pinInput;
+      const nextTab = pendingTab;
+      const callback = pendingActionRef.current;
+      setUnlockedAdminPin(verifiedPin);
+      closePinModal();
+      if (callback) {
+        callback(verifiedPin);
+      } else if (nextTab) {
+        setActiveTab(nextTab);
+      }
       notify('管理者モードを解除しました。', 'success');
     } catch (error) {
       setPinError(
@@ -203,6 +230,19 @@ export function App() {
           />
         ) : null}
 
+        {activeTab === 'leave' ? (
+          <LeaveView
+            settings={bootstrap.settings}
+            staff={bootstrap.staff}
+            today={bootstrap.today}
+            adminPin={unlockedAdminPin}
+            onRequestAdminUnlock={requestAdminUnlock}
+            onUnauthorized={handleUnauthorized}
+            onDataChanged={refreshBootstrap}
+            onNotify={notify}
+          />
+        ) : null}
+
         {activeTab === 'attendance' ? (
           <AttendanceView
             month={selectedMonth}
@@ -239,23 +279,15 @@ export function App() {
       </main>
 
       <ModalDialog
-        open={pendingTab !== null}
+        open={pinModalOpen}
         title="管理者PIN認証"
-        onClose={() => {
-          setPendingTab(null);
-          setPinInput('');
-          setPinError(null);
-        }}
+        onClose={closePinModal}
         footer={
           <>
             <button
               type="button"
               className="btn btn-outline"
-              onClick={() => {
-                setPendingTab(null);
-                setPinInput('');
-                setPinError(null);
-              }}
+              onClick={closePinModal}
             >
               キャンセル
             </button>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { aggregateMonthlySummary, calculateDayMetrics } from '../shared/domain/calculation.ts';
 import { buildDailyDetailCsv, buildMonthlySummaryCsv } from '../shared/domain/csv.ts';
+import { evaluateLeaveRequest } from '../shared/domain/leaveWarnings.ts';
 import { applyPunch, getAvailableActions } from '../shared/domain/stateMachine.ts';
 import { fromJstDateAndTime } from '../shared/domain/time.ts';
 import type {
@@ -24,6 +25,12 @@ const baseSettings: ClinicSettings = {
   afternoonEnd: '18:30' as TimeHHMM,
   dailyOvertimeThresholdMinutes: 480,
   adminPinEnabled: false,
+  paidLeaveNoticeDays: 30,
+  minStaffPerDay: 4,
+  minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
+  reservationMode: 'mock',
+  reservationApiUrl: '',
+  reservationApiHasToken: false,
   updatedAt: '2026-12-01T00:00:00.000Z' as IsoTimestamp,
 };
 
@@ -310,5 +317,149 @@ describe('csv', () => {
     );
     expect(dailyCsv.charCodeAt(0)).toBe(0xfeff);
     expect(dailyCsv).toContain('"通院\n午後連絡あり"');
+  });
+});
+
+describe('leaveWarnings', () => {
+  const hygienist: Staff = { ...makeStaff('s-h1', '高橋 美咲', 'H001'), role: 'hygienist' };
+  const activeStaff: Staff[] = [
+    { ...makeStaff('s-d1', '佐藤 健一', 'D001'), role: 'dentist' },
+    hygienist,
+    { ...makeStaff('s-h2', '鈴木 愛', 'H002'), role: 'hygienist' },
+    { ...makeStaff('s-a1', '田中 優子', 'A001'), role: 'assistant' },
+    { ...makeStaff('s-r1', '渡辺 真由美', 'R001'), role: 'receptionist' },
+  ];
+
+  it('blocks paid leave requested less than 30 days ahead and allows 30+ days', () => {
+    const today = '2026-12-24' as IsoDate;
+    const h1 = hygienist;
+
+    const day29 = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-01-22' as IsoDate,
+      leaveType: 'paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 10,
+      reservationResult: { ok: true, source: 'mock', appointments: [] },
+    });
+    expect(day29.daysInAdvance).toBe(29);
+    expect(day29.eligible).toBe(false);
+    expect(day29.warnings.map((w) => w.kind)).toContain('insufficient_notice');
+
+    const day30 = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-01-23' as IsoDate,
+      leaveType: 'paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 10,
+      reservationResult: { ok: true, source: 'mock', appointments: [] },
+    });
+    expect(day30.daysInAdvance).toBe(30);
+    expect(day30.eligible).toBe(true);
+    expect(day30.warnings.map((w) => w.kind)).not.toContain('insufficient_notice');
+
+    const absenceSoon = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2026-12-25' as IsoDate,
+      leaveType: 'absence',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 0,
+      reservationResult: { ok: true, source: 'mock', appointments: [] },
+    });
+    expect(absenceSoon.eligible).toBe(true);
+  });
+
+  it('blocks when paid leave balance is insufficient for full or half leave', () => {
+    const today = '2026-12-24' as IsoDate;
+    const h1 = hygienist;
+
+    const fullDenied = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-02-01' as IsoDate,
+      leaveType: 'paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 0.5,
+      reservationResult: { ok: true, source: 'mock', appointments: [] },
+    });
+    expect(fullDenied.eligible).toBe(false);
+    expect(fullDenied.warnings.map((w) => w.kind)).toContain('insufficient_balance');
+
+    const halfAllowed = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-02-01' as IsoDate,
+      leaveType: 'half_paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 0.5,
+      reservationResult: { ok: true, source: 'mock', appointments: [] },
+    });
+    expect(halfAllowed.eligible).toBe(true);
+  });
+
+  it('warns on patient appointments, sync failure, total shortage, and role shortage', () => {
+    const today = '2026-12-24' as IsoDate;
+    const h1 = hygienist;
+
+    const combined = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-01-25' as IsoDate,
+      leaveType: 'paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(['s-h2' as StaffId, 's-a1' as StaffId]),
+      availablePaidLeaveBalance: 10,
+      reservationResult: {
+        ok: true,
+        source: 'mock',
+        appointments: [
+          {
+            id: 'apt-1',
+            appointmentDate: '2027-01-25' as IsoDate,
+            startTime: '10:00' as TimeHHMM,
+            endTime: '10:45' as TimeHHMM,
+            patientName: '山田 太郎',
+            staffCode: 'H001',
+            staffName: '高橋 美咲',
+            treatment: '定期検診',
+          },
+        ],
+      },
+    });
+    expect(combined.eligible).toBe(true);
+    expect(combined.remainingStaffCount).toBe(2);
+    expect(combined.remainingRoleCount).toBe(0);
+    expect(combined.warnings.map((w) => w.kind)).toEqual([
+      'patient_appointments',
+      'understaffed_total',
+      'understaffed_role',
+    ]);
+
+    const syncFailed = evaluateLeaveRequest({
+      staff: h1,
+      targetDate: '2027-01-25' as IsoDate,
+      leaveType: 'paid_leave',
+      today,
+      settings: baseSettings,
+      activeStaff,
+      absentStaffIdsOnDate: new Set(),
+      availablePaidLeaveBalance: 10,
+      reservationResult: { ok: false, source: 'http', error: 'タイムアウトしました' },
+    });
+    expect(syncFailed.warnings.map((w) => w.kind)).toContain('reservation_sync_unavailable');
   });
 });

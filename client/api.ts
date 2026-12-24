@@ -5,11 +5,18 @@ import type {
   ClinicSettings,
   EmploymentType,
   IsoDate,
+  LeavePrecheckResult,
+  LeaveRequest,
+  LeaveRequestWithContext,
   LeaveType,
   MonthlyStaffSummary,
+  PaidLeaveLedgerEntry,
   PunchAction,
+  ReservationAppointment,
+  ReservationMode,
   Staff,
   StaffId,
+  StaffPaidLeaveOverview,
   StaffRole,
   TimeHHMM,
   YearMonth,
@@ -233,6 +240,12 @@ export interface UpdateSettingsInput {
   afternoonStart: TimeHHMM;
   afternoonEnd: TimeHHMM;
   dailyOvertimeThresholdMinutes: number;
+  paidLeaveNoticeDays: number;
+  minStaffPerDay: number;
+  minStaffByRole: Record<StaffRole, number>;
+  reservationMode: ReservationMode;
+  reservationApiUrl: string;
+  reservationApiTokenAction: { kind: 'keep' } | { kind: 'set'; token: string } | { kind: 'clear' };
   adminPinAction: { kind: 'keep' } | { kind: 'set'; pin: string } | { kind: 'clear' };
 }
 
@@ -241,4 +254,119 @@ export function updateSettingsRequest(
   adminPin: string | null,
 ): Promise<{ settings: ClinicSettings }> {
   return requestJson('/api/settings', { method: 'PUT', body: input, adminPin });
+}
+
+export function checkLeaveRequest(params: {
+  staffId: StaffId;
+  date: IsoDate;
+  leaveType: LeaveType;
+  excludeRequestId?: string;
+}): Promise<{ precheck: LeavePrecheckResult }> {
+  const query = new URLSearchParams({
+    staffId: params.staffId,
+    date: params.date,
+    leaveType: params.leaveType,
+  });
+  if (params.excludeRequestId) {
+    query.set('excludeRequestId', params.excludeRequestId);
+  }
+  return requestJson(`/api/leave-requests/check?${query.toString()}`);
+}
+
+export function fetchLeaveRequests(
+  status: 'all' | 'pending' | 'approved' | 'rejected' | 'cancelled' = 'all',
+): Promise<{ items: readonly LeaveRequestWithContext[] }> {
+  return requestJson(`/api/leave-requests?status=${encodeURIComponent(status)}`);
+}
+
+export function createLeaveRequestApi(payload: {
+  staffId: StaffId;
+  targetDate: IsoDate;
+  leaveType: LeaveType;
+  reason: string;
+  pin?: string;
+}): Promise<LeaveRequestWithContext> {
+  return requestJson('/api/leave-requests', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function decideLeaveRequestApi(
+  requestId: string,
+  payload: {
+    decision: 'approve' | 'reject';
+    actor: string;
+    decisionNote: string;
+  },
+  adminPin: string | null,
+): Promise<LeaveRequestWithContext> {
+  return requestJson(`/api/leave-requests/${encodeURIComponent(requestId)}/decide`, {
+    method: 'POST',
+    body: payload,
+    adminPin,
+  });
+}
+
+export function cancelLeaveRequestApi(
+  requestId: string,
+  pin: string | undefined,
+  adminPin: string | null,
+): Promise<{ request: LeaveRequest }> {
+  return requestJson(`/api/leave-requests/${encodeURIComponent(requestId)}/cancel`, {
+    method: 'POST',
+    body: pin ? { pin } : {},
+    adminPin,
+  });
+}
+
+export function fetchPaidLeaveOverview(
+  year: string,
+): Promise<{ year: string; items: readonly StaffPaidLeaveOverview[] }> {
+  return requestJson(`/api/paid-leave/overview?year=${encodeURIComponent(year)}`);
+}
+
+export function fetchPaidLeaveLedger(
+  staffId: StaffId,
+  adminPin: string | null,
+): Promise<{ entries: readonly PaidLeaveLedgerEntry[] }> {
+  return requestJson(`/api/staff/${encodeURIComponent(staffId)}/paid-leave/ledger`, { adminPin });
+}
+
+export function grantPaidLeaveApi(
+  staffId: StaffId,
+  payload: { deltaDays: number; note: string; actor: string },
+  adminPin: string | null,
+): Promise<{ staff: Staff; entry: PaidLeaveLedgerEntry }> {
+  return requestJson(`/api/staff/${encodeURIComponent(staffId)}/paid-leave/grant`, {
+    method: 'POST',
+    body: payload,
+    adminPin,
+  });
+}
+
+export function fetchLocalReservations(
+  adminPin: string | null,
+): Promise<{ appointments: readonly ReservationAppointment[] }> {
+  return requestJson('/api/integrations/reservations', { adminPin });
+}
+
+export function syncLocalReservationsApi(
+  appointments: readonly ReservationAppointment[],
+  adminPin: string | null,
+): Promise<{ ok: boolean; count: number }> {
+  return requestJson('/api/integrations/reservations/sync', {
+    method: 'POST',
+    body: { appointments },
+    adminPin,
+  });
+}
+
+export function testReservationConnectionApi(
+  adminPin: string | null,
+): Promise<{ ok: boolean; source: ReservationMode; message: string; sampleCount: number }> {
+  return requestJson('/api/integrations/reservations/test', {
+    method: 'POST',
+    adminPin,
+  });
 }

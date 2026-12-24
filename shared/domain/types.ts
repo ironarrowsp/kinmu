@@ -1,6 +1,8 @@
 export type StaffId = string & { readonly __brand: 'StaffId' };
 export type AttendanceRecordId = string & { readonly __brand: 'AttendanceRecordId' };
 export type AuditLogId = string & { readonly __brand: 'AuditLogId' };
+export type LeaveRequestId = string & { readonly __brand: 'LeaveRequestId' };
+export type PaidLeaveLedgerId = string & { readonly __brand: 'PaidLeaveLedgerId' };
 export type IsoDate = string & { readonly __brand: 'IsoDate' };
 export type IsoTimestamp = string & { readonly __brand: 'IsoTimestamp' };
 export type TimeHHMM = string & { readonly __brand: 'TimeHHMM' };
@@ -114,6 +116,160 @@ export interface Staff {
   readonly updatedAt: IsoTimestamp;
 }
 
+export const RESERVATION_MODES = ['mock', 'http', 'disabled'] as const;
+export type ReservationMode = (typeof RESERVATION_MODES)[number];
+
+export const RESERVATION_MODE_LABELS: Record<ReservationMode, string> = {
+  mock: '内蔵デモ予約データ（動作確認用）',
+  http: '外部予約管理アプリ（HTTP API連携）',
+  disabled: '連携しない',
+};
+
+export const LEAVE_REQUEST_STATUS_LABELS: Record<LeaveRequestStatus['kind'], string> = {
+  pending: '承認待ち',
+  approved: '承認済',
+  rejected: '却下',
+  cancelled: '取消済',
+};
+
+export const PAID_LEAVE_LEDGER_KINDS = ['grant', 'use', 'refund', 'adjust'] as const;
+export type PaidLeaveLedgerKind = (typeof PAID_LEAVE_LEDGER_KINDS)[number];
+
+export const PAID_LEAVE_LEDGER_LABELS: Record<PaidLeaveLedgerKind, string> = {
+  grant: '付与',
+  use: '取得',
+  refund: '返還',
+  adjust: '調整',
+};
+
+export type LeaveRequestStatus =
+  | { readonly kind: 'pending' }
+  | {
+      readonly kind: 'approved';
+      readonly decidedBy: string;
+      readonly decidedAt: IsoTimestamp;
+      readonly decisionNote: string;
+    }
+  | {
+      readonly kind: 'rejected';
+      readonly decidedBy: string;
+      readonly decidedAt: IsoTimestamp;
+      readonly decisionNote: string;
+    }
+  | {
+      readonly kind: 'cancelled';
+      readonly cancelledAt: IsoTimestamp;
+    };
+
+export interface ReservationAppointment {
+  readonly id: string;
+  readonly appointmentDate: IsoDate;
+  readonly startTime: TimeHHMM;
+  readonly endTime: TimeHHMM;
+  readonly patientName: string;
+  readonly staffCode: string;
+  readonly staffName: string;
+  readonly treatment: string;
+}
+
+export type ReservationCheckResult =
+  | {
+      readonly ok: true;
+      readonly source: ReservationMode;
+      readonly appointments: readonly ReservationAppointment[];
+    }
+  | {
+      readonly ok: false;
+      readonly source: 'http';
+      readonly error: string;
+    };
+
+export type LeaveWarning =
+  | {
+      readonly kind: 'insufficient_notice';
+      readonly daysInAdvance: number;
+      readonly requiredDays: number;
+      readonly earliestEligibleDate: IsoDate;
+    }
+  | {
+      readonly kind: 'insufficient_balance';
+      readonly requiredDays: number;
+      readonly availableBalance: number;
+    }
+  | {
+      readonly kind: 'patient_appointments';
+      readonly count: number;
+      readonly appointments: readonly ReservationAppointment[];
+    }
+  | {
+      readonly kind: 'reservation_sync_unavailable';
+      readonly message: string;
+    }
+  | {
+      readonly kind: 'understaffed_total';
+      readonly remainingCount: number;
+      readonly minimumRequired: number;
+      readonly absentStaffNames: readonly string[];
+    }
+  | {
+      readonly kind: 'understaffed_role';
+      readonly role: StaffRole;
+      readonly remainingCount: number;
+      readonly minimumRequired: number;
+    };
+
+export interface LeavePrecheckResult {
+  readonly eligible: boolean;
+  readonly daysInAdvance: number;
+  readonly earliestEligibleDate: IsoDate;
+  readonly remainingStaffCount: number;
+  readonly totalActiveStaff: number;
+  readonly remainingRoleCount: number;
+  readonly requiredBalance: number;
+  readonly availableBalance: number;
+  readonly warnings: readonly LeaveWarning[];
+}
+
+export interface LeaveRequest {
+  readonly id: LeaveRequestId;
+  readonly staffId: StaffId;
+  readonly targetDate: IsoDate;
+  readonly leaveType: LeaveType;
+  readonly reason: string;
+  readonly status: LeaveRequestStatus;
+  readonly daysInAdvanceAtSubmit: number;
+  readonly warningSnapshot: readonly LeaveWarning[];
+  readonly createdAt: IsoTimestamp;
+  readonly updatedAt: IsoTimestamp;
+}
+
+export interface LeaveRequestWithContext {
+  readonly request: LeaveRequest;
+  readonly staff: Staff;
+  readonly precheck: LeavePrecheckResult;
+}
+
+export interface PaidLeaveLedgerEntry {
+  readonly id: PaidLeaveLedgerId;
+  readonly staffId: StaffId;
+  readonly entryKind: PaidLeaveLedgerKind;
+  readonly deltaDays: number;
+  readonly balanceAfter: number;
+  readonly targetDate: IsoDate | null;
+  readonly note: string;
+  readonly actor: string;
+  readonly createdAt: IsoTimestamp;
+}
+
+export interface StaffPaidLeaveOverview {
+  readonly staff: Staff;
+  readonly usedDaysInYear: number;
+  readonly pendingDays: number;
+  readonly availableBalance: number;
+  readonly annualObligationTarget: number;
+  readonly obligationRemaining: number;
+}
+
 export interface ClinicSettings {
   readonly clinicName: string;
   readonly morningStart: TimeHHMM;
@@ -122,6 +278,12 @@ export interface ClinicSettings {
   readonly afternoonEnd: TimeHHMM;
   readonly dailyOvertimeThresholdMinutes: number;
   readonly adminPinEnabled: boolean;
+  readonly paidLeaveNoticeDays: number;
+  readonly minStaffPerDay: number;
+  readonly minStaffByRole: Record<StaffRole, number>;
+  readonly reservationMode: ReservationMode;
+  readonly reservationApiUrl: string;
+  readonly reservationApiHasToken: boolean;
   readonly updatedAt: IsoTimestamp;
 }
 

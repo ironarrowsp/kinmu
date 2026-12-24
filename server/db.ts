@@ -2,8 +2,19 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fromJstDateAndTime, getJstWeekdayIndex, toJstDate } from '../shared/domain/time.ts';
-import type { IsoDate, IsoTimestamp, TimeHHMM, WorkStatus } from '../shared/domain/types.ts';
+import {
+  addCalendarDays,
+  fromJstDateAndTime,
+  getJstWeekdayIndex,
+  toJstDate,
+} from '../shared/domain/time.ts';
+import type {
+  IsoDate,
+  IsoTimestamp,
+  LeaveRequestStatus,
+  TimeHHMM,
+  WorkStatus,
+} from '../shared/domain/types.ts';
 
 export function hashPin(pin: string): string {
   const salt = randomBytes(16).toString('hex');
@@ -62,6 +73,12 @@ export function createDatabase(dbPath: string): DatabaseSync {
       afternoon_end TEXT NOT NULL,
       daily_overtime_threshold_minutes INTEGER NOT NULL,
       admin_pin_hash TEXT,
+      paid_leave_notice_days INTEGER NOT NULL DEFAULT 30,
+      min_staff_per_day INTEGER NOT NULL DEFAULT 4,
+      min_staff_by_role_json TEXT NOT NULL DEFAULT '{"dentist":1,"hygienist":1,"assistant":1,"receptionist":1}',
+      reservation_mode TEXT NOT NULL DEFAULT 'mock' CHECK (reservation_mode IN ('mock', 'http', 'disabled')),
+      reservation_api_url TEXT NOT NULL DEFAULT '',
+      reservation_api_token TEXT,
       updated_at TEXT NOT NULL
     );
 
@@ -110,25 +127,115 @@ export function createDatabase(dbPath: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_audit_logs_record_id
       ON audit_logs(record_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS leave_requests (
+      id TEXT PRIMARY KEY,
+      staff_id TEXT NOT NULL REFERENCES staff(id),
+      target_date TEXT NOT NULL,
+      leave_type TEXT NOT NULL CHECK (leave_type IN ('paid_leave', 'half_paid_leave', 'absence', 'clinic_holiday')),
+      reason TEXT NOT NULL,
+      status_json TEXT NOT NULL,
+      status_kind TEXT NOT NULL CHECK (status_kind IN ('pending', 'approved', 'rejected', 'cancelled')),
+      days_in_advance_at_submit INTEGER NOT NULL,
+      warning_snapshot_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_date
+      ON leave_requests(target_date, status_kind);
+
+    CREATE INDEX IF NOT EXISTS idx_leave_requests_staff
+      ON leave_requests(staff_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS paid_leave_ledger (
+      id TEXT PRIMARY KEY,
+      staff_id TEXT NOT NULL REFERENCES staff(id),
+      entry_kind TEXT NOT NULL CHECK (entry_kind IN ('grant', 'use', 'refund', 'adjust')),
+      delta_days REAL NOT NULL,
+      balance_after REAL NOT NULL,
+      target_date TEXT,
+      note TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_paid_leave_ledger_staff
+      ON paid_leave_ledger(staff_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS reservation_appointments (
+      id TEXT PRIMARY KEY,
+      appointment_date TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      patient_name TEXT NOT NULL,
+      staff_code TEXT NOT NULL DEFAULT '',
+      staff_name TEXT NOT NULL DEFAULT '',
+      treatment TEXT NOT NULL DEFAULT '診療',
+      source TEXT NOT NULL DEFAULT 'mock',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_reservation_date
+      ON reservation_appointments(appointment_date);
   `);
+
+  migrateClinicSettingsColumns(db);
 
   return db;
 }
 
-function shiftIsoDate(date: IsoDate, deltaDays: number): IsoDate {
-  const ms = Date.parse(`${date}T00:00:00Z`) + deltaDays * 86_400_000;
-  return new Date(ms).toISOString().slice(0, 10) as IsoDate;
+function migrateClinicSettingsColumns(db: DatabaseSync): void {
+  const columns = db.prepare('PRAGMA table_info(clinic_settings)').all();
+  const names = new Set(
+    columns
+      .map((col) => (typeof col.name === 'string' ? col.name : ''))
+      .filter((name) => name.length > 0),
+  );
+
+  const additions: readonly { name: string; sql: string }[] = [
+    {
+      name: 'paid_leave_notice_days',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN paid_leave_notice_days INTEGER NOT NULL DEFAULT 30',
+    },
+    {
+      name: 'min_staff_per_day',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN min_staff_per_day INTEGER NOT NULL DEFAULT 4',
+    },
+    {
+      name: 'min_staff_by_role_json',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN min_staff_by_role_json TEXT NOT NULL DEFAULT '{"dentist":1,"hygienist":1,"assistant":1,"receptionist":1}'`,
+    },
+    {
+      name: 'reservation_mode',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN reservation_mode TEXT NOT NULL DEFAULT 'mock'`,
+    },
+    {
+      name: 'reservation_api_url',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN reservation_api_url TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'reservation_api_token',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN reservation_api_token TEXT',
+    },
+  ];
+
+  for (const addition of additions) {
+    if (!names.has(addition.name)) {
+      db.exec(addition.sql);
+    }
+  }
 }
 
 function getRecentWeekdays(today: IsoDate, count: number): readonly IsoDate[] {
   const result: IsoDate[] = [];
-  let cursor = shiftIsoDate(today, -1);
+  let cursor = addCalendarDays(today, -1);
   while (result.length < count) {
     const dayOfWeek = getJstWeekdayIndex(cursor);
     if (dayOfWeek !== 0) {
       result.push(cursor);
     }
-    cursor = shiftIsoDate(cursor, -1);
+    cursor = addCalendarDays(cursor, -1);
   }
   return result.reverse();
 }
@@ -366,4 +473,172 @@ export function seedDemoDataIfEmpty(db: DatabaseSync, now: IsoTimestamp): void {
       now,
     );
   });
+}
+
+export function seedLeaveAndReservationsIfEmpty(db: DatabaseSync, now: IsoTimestamp): void {
+  const today = toJstDate(now);
+  const demoDate = addCalendarDays(today, 32);
+  const secondDemoDate = addCalendarDays(today, 33);
+
+  const ledgerCountRow = db.prepare('SELECT COUNT(*) AS count FROM paid_leave_ledger').get();
+  const ledgerCount =
+    ledgerCountRow && typeof ledgerCountRow.count === 'number' ? ledgerCountRow.count : 0;
+
+  if (ledgerCount === 0) {
+    const staffRows = db.prepare('SELECT id, paid_leave_balance FROM staff').all();
+    const insertLedger = db.prepare(
+      `INSERT INTO paid_leave_ledger (
+        id, staff_id, entry_kind, delta_days, balance_after, target_date, note, actor, created_at
+      ) VALUES (?, ?, 'grant', ?, ?, NULL, ?, 'システム', ?)`,
+    );
+    withTransaction(db, () => {
+      for (const row of staffRows) {
+        if (typeof row.id === 'string' && typeof row.paid_leave_balance === 'number') {
+          insertLedger.run(
+            `led-init-${row.id}`,
+            row.id,
+            row.paid_leave_balance,
+            row.paid_leave_balance,
+            '初期有給残日数',
+            now,
+          );
+        }
+      }
+    });
+  }
+
+  const reservationCountRow = db
+    .prepare('SELECT COUNT(*) AS count FROM reservation_appointments')
+    .get();
+  const reservationCount =
+    reservationCountRow && typeof reservationCountRow.count === 'number'
+      ? reservationCountRow.count
+      : 0;
+
+  if (reservationCount === 0) {
+    const insertRes = db.prepare(
+      `INSERT INTO reservation_appointments (
+        id, appointment_date, start_time, end_time, patient_name, staff_code, staff_name, treatment, source, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'mock', ?)`,
+    );
+    const demoAppointments = [
+      {
+        id: 'demo-apt-1',
+        date: demoDate,
+        start: '10:00',
+        end: '10:45',
+        patient: '山田 太郎',
+        staffCode: 'H001',
+        staffName: '高橋 美咲',
+        treatment: '定期検診・クリーニング',
+      },
+      {
+        id: 'demo-apt-2',
+        date: demoDate,
+        start: '15:00',
+        end: '15:45',
+        patient: '小林 花子',
+        staffCode: 'H001',
+        staffName: '高橋 美咲',
+        treatment: '歯周病メンテナンス',
+      },
+      {
+        id: 'demo-apt-3',
+        date: demoDate,
+        start: '11:00',
+        end: '11:30',
+        patient: '中村 健',
+        staffCode: 'D001',
+        staffName: '佐藤 健一',
+        treatment: 'クラウンセット',
+      },
+      {
+        id: 'demo-apt-4',
+        date: demoDate,
+        start: '16:00',
+        end: '16:30',
+        patient: '加藤 結衣',
+        staffCode: 'A001',
+        staffName: '田中 優子',
+        treatment: 'インプラント準備',
+      },
+      {
+        id: 'demo-apt-5',
+        date: secondDemoDate,
+        start: '09:30',
+        end: '10:00',
+        patient: '松本 誠',
+        staffCode: 'R001',
+        staffName: '渡辺 真由美',
+        treatment: '初診カウンセリング',
+      },
+    ] as const;
+
+    withTransaction(db, () => {
+      for (const apt of demoAppointments) {
+        insertRes.run(
+          apt.id,
+          apt.date,
+          apt.start,
+          apt.end,
+          apt.patient,
+          apt.staffCode,
+          apt.staffName,
+          apt.treatment,
+          now,
+        );
+      }
+    });
+  }
+
+  const leaveCountRow = db.prepare('SELECT COUNT(*) AS count FROM leave_requests').get();
+  const leaveCount =
+    leaveCountRow && typeof leaveCountRow.count === 'number' ? leaveCountRow.count : 0;
+
+  if (leaveCount === 0) {
+    const suzukiExists = db.prepare('SELECT id FROM staff WHERE id = ?').get('staff-suzuki');
+    const itoExists = db.prepare('SELECT id FROM staff WHERE id = ?').get('staff-ito');
+    if (suzukiExists && itoExists) {
+      const insertLeave = db.prepare(
+        `INSERT INTO leave_requests (
+          id, staff_id, target_date, leave_type, reason, status_json, status_kind,
+          days_in_advance_at_submit, warning_snapshot_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+      );
+      const approvedStatus: LeaveRequestStatus = {
+        kind: 'approved',
+        decidedBy: '院長',
+        decidedAt: now,
+        decisionNote: '了承しました',
+      };
+      const pendingStatus: LeaveRequestStatus = { kind: 'pending' };
+
+      withTransaction(db, () => {
+        insertLeave.run(
+          'lreq-demo-suzuki',
+          'staff-suzuki',
+          demoDate,
+          'paid_leave',
+          '家族の予定のため',
+          JSON.stringify(approvedStatus),
+          'approved',
+          32,
+          now,
+          now,
+        );
+        insertLeave.run(
+          'lreq-demo-ito',
+          'staff-ito',
+          demoDate,
+          'paid_leave',
+          '大学の試験準備のため',
+          JSON.stringify(pendingStatus),
+          'pending',
+          32,
+          now,
+          now,
+        );
+      });
+    }
+  }
 }

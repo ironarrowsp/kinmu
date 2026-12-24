@@ -1,14 +1,25 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServerApp } from '../server/app.ts';
-import { createDatabase, seedDemoDataIfEmpty } from '../server/db.ts';
+import {
+  createDatabase,
+  seedDemoDataIfEmpty,
+  seedLeaveAndReservationsIfEmpty,
+} from '../server/db.ts';
 import type {
   AttendanceRecordWithMetrics,
   AuditLogEntry,
   BootstrapPayload,
   IsoTimestamp,
+  LeavePrecheckResult,
+  LeaveRequestWithContext,
   MonthlyStaffSummary,
+  PaidLeaveLedgerEntry,
   Staff,
 } from '../shared/domain/types.ts';
 
@@ -21,6 +32,7 @@ async function startTestServer(): Promise<void> {
   currentNow = '2026-12-24T00:00:00.000Z' as IsoTimestamp;
   db = createDatabase(':memory:');
   seedDemoDataIfEmpty(db, currentNow);
+  seedLeaveAndReservationsIfEmpty(db, currentNow);
   const server = createServerApp({ db, clock: () => currentNow });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const address = server.address() as AddressInfo;
@@ -241,5 +253,205 @@ describe('API integration', () => {
       headers: { 'X-Admin-Pin': '2468' },
     });
     expect(allowedRes.status).toBe(200);
+  });
+
+  it('enforces 30-day paid leave notice, detects patient/shortage warnings, and updates ledger', async () => {
+    const tooSoonRes = await fetch(`${baseUrl}/api/leave-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        staffId: 'staff-takahashi',
+        targetDate: '2027-01-10',
+        leaveType: 'paid_leave',
+        reason: '私用',
+      }),
+    });
+    expect(tooSoonRes.status).toBe(400);
+
+    const checkRes = await fetch(
+      `${baseUrl}/api/leave-requests/check?staffId=staff-takahashi&date=2027-01-25&leaveType=paid_leave`,
+    );
+    expect(checkRes.status).toBe(200);
+    const { precheck } = (await checkRes.json()) as { precheck: LeavePrecheckResult };
+    expect(precheck.eligible).toBe(true);
+    expect(precheck.warnings.map((w) => w.kind)).toContain('patient_appointments');
+    expect(precheck.warnings.map((w) => w.kind)).toContain('understaffed_total');
+    expect(precheck.warnings.map((w) => w.kind)).toContain('understaffed_role');
+
+    const createRes = await fetch(`${baseUrl}/api/leave-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        staffId: 'staff-takahashi',
+        targetDate: '2027-01-25',
+        leaveType: 'paid_leave',
+        reason: '家族旅行',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as LeaveRequestWithContext;
+    expect(created.request.status.kind).toBe('pending');
+    expect(created.request.warningSnapshot.length).toBeGreaterThanOrEqual(2);
+
+    const approveRes = await fetch(
+      `${baseUrl}/api/leave-requests/${created.request.id}/decide`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve', actor: '院長', decisionNote: '患者変更後OK' }),
+      },
+    );
+    expect(approveRes.status).toBe(200);
+    const approved = (await approveRes.json()) as LeaveRequestWithContext;
+    expect(approved.request.status.kind).toBe('approved');
+    expect(approved.staff.paidLeaveBalance).toBe(11);
+
+    const attendanceRes = await fetch(
+      `${baseUrl}/api/attendance?month=2027-01&staffId=staff-takahashi`,
+    );
+    const attendanceBody = (await attendanceRes.json()) as {
+      items: AttendanceRecordWithMetrics[];
+    };
+    expect(attendanceBody.items.some((item) => item.record.workDate === '2027-01-25' && item.record.status.kind === 'leave')).toBe(true);
+
+    const cancelRes = await fetch(
+      `${baseUrl}/api/leave-requests/${created.request.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(cancelRes.status).toBe(200);
+
+    const ledgerRes = await fetch(`${baseUrl}/api/staff/staff-takahashi/paid-leave/ledger`);
+    const ledgerBody = (await ledgerRes.json()) as { entries: PaidLeaveLedgerEntry[] };
+    expect(ledgerBody.entries.some((entry) => entry.entryKind === 'use' && entry.deltaDays === -1)).toBe(true);
+    expect(ledgerBody.entries.some((entry) => entry.entryKind === 'refund' && entry.deltaDays === 1)).toBe(true);
+
+    const afterCancelBoot = (await (await fetch(`${baseUrl}/api/bootstrap`)).json()) as BootstrapPayload;
+    const takahashi = afterCancelBoot.staff.find((s) => s.id === 'staff-takahashi');
+    expect(takahashi?.paidLeaveBalance).toBe(12);
+  });
+
+  it('connects to an external HTTP reservation app and degrades gracefully on failure', async () => {
+    let lastAuthHeader: string | undefined;
+    const mockReservationServer = createServer((req, res) => {
+      lastAuthHeader = req.headers.authorization;
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (reqUrl.searchParams.get('date') === '2027-02-05') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            appointments: [
+              {
+                id: 'ext-1',
+                date: '2027-02-05',
+                start_time: '14:00',
+                end_time: '14:45',
+                patient_name: '外部テスト患者',
+                staff_code: 'D001',
+                staff_name: '佐藤 健一',
+                menu: '抜歯',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ appointments: [] }));
+    });
+    await new Promise<void>((resolve) => mockReservationServer.listen(0, resolve));
+    const extPort = (mockReservationServer.address() as AddressInfo).port;
+
+    try {
+      const updateRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clinicName: 'さくら歯科クリニック',
+          morningStart: '09:00',
+          morningEnd: '13:00',
+          afternoonStart: '14:30',
+          afternoonEnd: '18:30',
+          dailyOvertimeThresholdMinutes: 480,
+          paidLeaveNoticeDays: 30,
+          minStaffPerDay: 4,
+          minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
+          reservationMode: 'http',
+          reservationApiUrl: `http://127.0.0.1:${extPort}/appointments`,
+          reservationApiTokenAction: { kind: 'set', token: 'secret-token-123' },
+          adminPinAction: { kind: 'keep' },
+        }),
+      });
+      expect(updateRes.status).toBe(200);
+
+      const testRes = await fetch(`${baseUrl}/api/integrations/reservations/test`, {
+        method: 'POST',
+      });
+      const testBody = (await testRes.json()) as { ok: boolean; source: string };
+      expect(testBody.ok).toBe(true);
+      expect(testBody.source).toBe('http');
+      expect(lastAuthHeader).toBe('Bearer secret-token-123');
+
+      const checkRes = await fetch(
+        `${baseUrl}/api/leave-requests/check?staffId=staff-sato&date=2027-02-05&leaveType=paid_leave`,
+      );
+      const { precheck } = (await checkRes.json()) as { precheck: LeavePrecheckResult };
+      const aptWarning = precheck.warnings.find((w) => w.kind === 'patient_appointments');
+      expect(aptWarning?.kind).toBe('patient_appointments');
+      if (aptWarning?.kind === 'patient_appointments') {
+        expect(aptWarning.appointments[0]?.patientName).toBe('外部テスト患者');
+      }
+    } finally {
+      await new Promise<void>((resolve) => mockReservationServer.close(() => resolve()));
+    }
+
+    const fallbackCheck = await fetch(
+      `${baseUrl}/api/leave-requests/check?staffId=staff-sato&date=2027-02-05&leaveType=paid_leave`,
+    );
+    const { precheck: fallbackPrecheck } = (await fallbackCheck.json()) as {
+      precheck: LeavePrecheckResult;
+    };
+    expect(fallbackPrecheck.warnings.map((w) => w.kind)).toContain(
+      'reservation_sync_unavailable',
+    );
+  });
+
+  it('migrates legacy clinic_settings table safely without losing existing rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kinmu-mig-'));
+    const dbPath = join(dir, 'legacy.sqlite');
+    try {
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        CREATE TABLE clinic_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          clinic_name TEXT NOT NULL,
+          morning_start TEXT NOT NULL,
+          morning_end TEXT NOT NULL,
+          afternoon_start TEXT NOT NULL,
+          afternoon_end TEXT NOT NULL,
+          daily_overtime_threshold_minutes INTEGER NOT NULL,
+          admin_pin_hash TEXT,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO clinic_settings VALUES (1, '旧テスト歯科', '09:00', '12:30', '14:00', '18:00', 480, NULL, '2026-12-01T00:00:00.000Z');
+      `);
+      legacy.close();
+
+      const migrated = createDatabase(dbPath);
+      try {
+        const row = migrated.prepare('SELECT clinic_name, paid_leave_notice_days, min_staff_per_day, reservation_mode FROM clinic_settings WHERE id = 1').get();
+        expect(row?.clinic_name).toBe('旧テスト歯科');
+        expect(row?.paid_leave_notice_days).toBe(30);
+        expect(row?.min_staff_per_day).toBe(4);
+        expect(row?.reservation_mode).toBe('mock');
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

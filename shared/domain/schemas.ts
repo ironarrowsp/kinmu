@@ -9,11 +9,14 @@ import {
   EMPLOYMENT_TYPES,
   LEAVE_TYPES,
   PUNCH_ACTIONS,
+  RESERVATION_MODES,
   STAFF_ROLES,
   type AttendanceRecordId,
   type AuditLogId,
   type IsoDate,
   type IsoTimestamp,
+  type LeaveRequestId,
+  type PaidLeaveLedgerId,
   type StaffId,
   type TimeHHMM,
   type YearMonth,
@@ -36,6 +39,18 @@ export const auditLogIdSchema = z
   .min(1)
   .max(64)
   .transform((value) => value as AuditLogId);
+
+export const leaveRequestIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .transform((value) => value as LeaveRequestId);
+
+export const paidLeaveLedgerIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .transform((value) => value as PaidLeaveLedgerId);
 
 export const isoDateSchema = z
   .string()
@@ -155,6 +170,109 @@ export const updateStaffSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const minStaffByRoleSchema = z.object({
+  dentist: z.number().int().min(0).max(50),
+  hygienist: z.number().int().min(0).max(50),
+  assistant: z.number().int().min(0).max(50),
+  receptionist: z.number().int().min(0).max(50),
+});
+
+export const leaveRequestStatusSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('pending') }),
+  z.object({
+    kind: z.literal('approved'),
+    decidedBy: z.string(),
+    decidedAt: isoTimestampSchema,
+    decisionNote: z.string(),
+  }),
+  z.object({
+    kind: z.literal('rejected'),
+    decidedBy: z.string(),
+    decidedAt: isoTimestampSchema,
+    decisionNote: z.string(),
+  }),
+  z.object({
+    kind: z.literal('cancelled'),
+    cancelledAt: isoTimestampSchema,
+  }),
+]);
+
+export const reservationAppointmentSchema = z.object({
+  id: z.string().min(1).max(80),
+  appointmentDate: isoDateSchema,
+  startTime: timeHHMMSchema,
+  endTime: timeHHMMSchema,
+  patientName: z.string().trim().min(1).max(80),
+  staffCode: z.string().trim().max(40).default(''),
+  staffName: z.string().trim().max(80).default(''),
+  treatment: z.string().trim().max(120).default('診療'),
+});
+
+export const leaveWarningSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('insufficient_notice'),
+    daysInAdvance: z.number(),
+    requiredDays: z.number(),
+    earliestEligibleDate: isoDateSchema,
+  }),
+  z.object({
+    kind: z.literal('insufficient_balance'),
+    requiredDays: z.number(),
+    availableBalance: z.number(),
+  }),
+  z.object({
+    kind: z.literal('patient_appointments'),
+    count: z.number(),
+    appointments: z.array(reservationAppointmentSchema),
+  }),
+  z.object({
+    kind: z.literal('reservation_sync_unavailable'),
+    message: z.string(),
+  }),
+  z.object({
+    kind: z.literal('understaffed_total'),
+    remainingCount: z.number(),
+    minimumRequired: z.number(),
+    absentStaffNames: z.array(z.string()),
+  }),
+  z.object({
+    kind: z.literal('understaffed_role'),
+    role: z.enum(STAFF_ROLES),
+    remainingCount: z.number(),
+    minimumRequired: z.number(),
+  }),
+]);
+
+export const createLeaveRequestSchema = z.object({
+  staffId: staffIdSchema,
+  targetDate: isoDateSchema,
+  leaveType: z.enum(LEAVE_TYPES),
+  reason: z.string().trim().min(1, '申請理由を入力してください').max(200),
+  pin: pinSchema.optional(),
+});
+
+export const decideLeaveRequestSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  actor: z.string().trim().min(1).max(60).default('院長'),
+  decisionNote: z.string().trim().max(200).default(''),
+});
+
+export const cancelLeaveRequestSchema = z.object({
+  pin: pinSchema.optional(),
+});
+
+export const grantPaidLeaveSchema = z.object({
+  deltaDays: z
+    .number()
+    .refine((value) => value !== 0 && Math.abs(value) <= 40, '付与・調整日数は -40〜40（0以外）で指定してください'),
+  note: z.string().trim().min(1, '付与・調整理由を入力してください').max(200),
+  actor: z.string().trim().min(1).max(60).default('院長'),
+});
+
+export const syncReservationsSchema = z.object({
+  appointments: z.array(reservationAppointmentSchema).max(500),
+});
+
 export const updateSettingsSchema = z.object({
   clinicName: z.string().trim().min(1, '医院名を入力してください').max(80),
   morningStart: timeHHMMSchema,
@@ -162,6 +280,23 @@ export const updateSettingsSchema = z.object({
   afternoonStart: timeHHMMSchema,
   afternoonEnd: timeHHMMSchema,
   dailyOvertimeThresholdMinutes: z.number().int().min(240).max(720),
+  paidLeaveNoticeDays: z.number().int().min(0).max(180).default(30),
+  minStaffPerDay: z.number().int().min(0).max(100).default(4),
+  minStaffByRole: minStaffByRoleSchema.default({
+    dentist: 1,
+    hygienist: 1,
+    assistant: 1,
+    receptionist: 1,
+  }),
+  reservationMode: z.enum(RESERVATION_MODES).default('mock'),
+  reservationApiUrl: z.string().trim().max(500).default(''),
+  reservationApiTokenAction: z
+    .discriminatedUnion('kind', [
+      z.object({ kind: z.literal('keep') }),
+      z.object({ kind: z.literal('set'), token: z.string().trim().min(1).max(500) }),
+      z.object({ kind: z.literal('clear') }),
+    ])
+    .default({ kind: 'keep' }),
   adminPinAction: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('keep') }),
     z.object({ kind: z.literal('set'), pin: pinSchema }),

@@ -109,17 +109,6 @@ export function getJstWeekdayIndex(date: IsoDate): number {
   return new Date(Date.parse(`${date}T00:00:00Z`)).getUTCDay();
 }
 
-export function getMonthDates(yearMonth: YearMonth): readonly IsoDate[] {
-  const year = Number(yearMonth.slice(0, 4));
-  const month = Number(yearMonth.slice(5, 7));
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const dates: IsoDate[] = [];
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    dates.push(`${year}-${pad2(month)}-${pad2(day)}` as IsoDate);
-  }
-  return dates;
-}
-
 export function shiftYearMonth(yearMonth: YearMonth, deltaMonths: number): YearMonth {
   const year = Number(yearMonth.slice(0, 4));
   const month = Number(yearMonth.slice(5, 7));
@@ -137,4 +126,15 @@ export function formatYearMonthJa(yearMonth: YearMonth): string {
   const year = Number(yearMonth.slice(0, 4));
   const month = Number(yearMonth.slice(5, 7));
   return `${year}年${month}月`;
+}
+
+export function diffCalendarDays(from: IsoDate, to: IsoDate): number {
+  const fromMs = Date.parse(`${from}T00:00:00Z`);
+  const toMs = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+export function addCalendarDays(date: IsoDate, days: number): IsoDate {
+  const nextMs = Date.parse(`${date}T00:00:00Z`) + days * 86_400_000;
+  return new Date(nextMs).toISOString().slice(0, 10) as IsoDate;
 }

@@ -7,33 +7,53 @@ import { buildDailyDetailCsv, buildMonthlySummaryCsv } from '../shared/domain/cs
 import {
   attendanceCorrectionSchema,
   attendanceRecordIdSchema,
+  cancelLeaveRequestSchema,
+  createLeaveRequestSchema,
   createStaffSchema,
+  decideLeaveRequestSchema,
+  grantPaidLeaveSchema,
+  isoDateSchema,
+  leaveRequestIdSchema,
   punchRequestSchema,
   staffIdSchema,
+  syncReservationsSchema,
   updateSettingsSchema,
   updateStaffSchema,
   verifyAdminPinSchema,
   yearMonthSchema,
 } from '../shared/domain/schemas.ts';
 import { toJstDate, toJstYearMonth } from '../shared/domain/time.ts';
-import type { BootstrapPayload, IsoTimestamp } from '../shared/domain/types.ts';
+import { LEAVE_TYPES, type BootstrapPayload, type IsoTimestamp } from '../shared/domain/types.ts';
+import { z } from 'zod';
 import {
+  cancelLeaveRequest,
   correctAttendance,
+  createLeaveRequest,
   createStaff,
+  decideLeaveRequest,
   DomainError,
   getMonthlySummaries,
   getRawRecordsByMonth,
   getRecordsForDate,
   getSettings,
+  getSettingsWithToken,
+  grantPaidLeave,
   listAttendanceByMonth,
   listAuditLogs,
+  listLeaveRequests,
+  listLocalReservations,
+  listPaidLeaveLedger,
+  listPaidLeaveOverview,
   listStaff,
+  precheckLeaveRequest,
   punchAttendance,
   requireAdminAccess,
+  syncLocalReservations,
   updateSettings,
   updateStaff,
   verifyAdminPin,
 } from './repository.ts';
+import { testReservationConnection } from './reservationAdapter.ts';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -300,6 +320,126 @@ export function createServerApp(options: ServerAppOptions): Server {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/leave-requests/check') {
+        const staffIdParam = url.searchParams.get('staffId');
+        const dateParam = url.searchParams.get('date');
+        const leaveTypeParam = url.searchParams.get('leaveType') ?? 'paid_leave';
+        const excludeIdParam = url.searchParams.get('excludeRequestId');
+        const staffId = staffIdSchema.parse(staffIdParam);
+        const targetDate = isoDateSchema.parse(dateParam);
+        const leaveType = z.enum(LEAVE_TYPES).parse(leaveTypeParam);
+        const excludeRequestId = excludeIdParam
+          ? leaveRequestIdSchema.parse(excludeIdParam)
+          : undefined;
+        const precheck = await precheckLeaveRequest(db, {
+          staffId,
+          targetDate,
+          leaveType,
+          today,
+          excludeRequestId,
+        });
+        sendJson(res, 200, { precheck });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/leave-requests') {
+        const statusParam = url.searchParams.get('status') ?? 'all';
+        const statusFilter = z
+          .enum(['all', 'pending', 'approved', 'rejected', 'cancelled'])
+          .parse(statusParam);
+        const items = await listLeaveRequests(db, { statusFilter, today });
+        sendJson(res, 200, { items });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/leave-requests') {
+        const body = createLeaveRequestSchema.parse(await readJsonBody(req));
+        const created = await createLeaveRequest(db, body, today, now);
+        sendJson(res, 201, created);
+        return;
+      }
+
+      const decideMatch = pathname.match(/^\/api\/leave-requests\/([^/]+)\/decide$/);
+      if (method === 'POST' && decideMatch?.[1]) {
+        requireAdminAccess(db, adminPinHeader);
+        const requestId = leaveRequestIdSchema.parse(decodeURIComponent(decideMatch[1]));
+        const body = decideLeaveRequestSchema.parse(await readJsonBody(req));
+        const updated = await decideLeaveRequest(db, requestId, body, today, now);
+        sendJson(res, 200, updated);
+        return;
+      }
+
+      const cancelMatch = pathname.match(/^\/api\/leave-requests\/([^/]+)\/cancel$/);
+      if (method === 'POST' && cancelMatch?.[1]) {
+        const requestId = leaveRequestIdSchema.parse(decodeURIComponent(cancelMatch[1]));
+        const body = cancelLeaveRequestSchema.parse(await readJsonBody(req));
+        const settings = getSettings(db);
+        const adminAuthorized = !settings.adminPinEnabled || verifyAdminPin(db, adminPinHeader ?? '');
+        const request = cancelLeaveRequest(db, requestId, {
+          adminAuthorized,
+          staffPin: body.pin,
+          today,
+          now,
+        });
+        sendJson(res, 200, { request });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/paid-leave/overview') {
+        const yearParam = url.searchParams.get('year') ?? today.slice(0, 4);
+        const year = z.string().regex(/^\d{4}$/, '年は YYYY 形式で指定してください').parse(yearParam);
+        const items = listPaidLeaveOverview(db, year);
+        sendJson(res, 200, { year, items });
+        return;
+      }
+
+      const ledgerMatch = pathname.match(/^\/api\/staff\/([^/]+)\/paid-leave\/ledger$/);
+      if (method === 'GET' && ledgerMatch?.[1]) {
+        requireAdminAccess(db, adminPinHeader);
+        const staffId = staffIdSchema.parse(decodeURIComponent(ledgerMatch[1]));
+        const entries = listPaidLeaveLedger(db, staffId);
+        sendJson(res, 200, { entries });
+        return;
+      }
+
+      const grantMatch = pathname.match(/^\/api\/staff\/([^/]+)\/paid-leave\/grant$/);
+      if (method === 'POST' && grantMatch?.[1]) {
+        requireAdminAccess(db, adminPinHeader);
+        const staffId = staffIdSchema.parse(decodeURIComponent(grantMatch[1]));
+        const body = grantPaidLeaveSchema.parse(await readJsonBody(req));
+        const result = grantPaidLeave(db, staffId, body, now);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/integrations/reservations') {
+        requireAdminAccess(db, adminPinHeader);
+        const appointments = listLocalReservations(db);
+        sendJson(res, 200, { appointments });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/integrations/reservations/sync') {
+        requireAdminAccess(db, adminPinHeader);
+        const body = syncReservationsSchema.parse(await readJsonBody(req));
+        const count = syncLocalReservations(db, body, now);
+        sendJson(res, 200, { ok: true, count });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/integrations/reservations/test') {
+        requireAdminAccess(db, adminPinHeader);
+        const { settings, reservationApiToken } = getSettingsWithToken(db);
+        const result = await testReservationConnection({
+          db,
+          settings,
+          apiToken: reservationApiToken,
+          today,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
       sendError(res, 404, 'NOT_FOUND', '指定されたAPIが見つかりません。');
     } catch (error) {
       if (error instanceof DomainError) {
@@ -316,6 +456,7 @@ export function createServerApp(options: ServerAppOptions): Server {
         );
         return;
       }
+      process.stderr.write(`kinmu server error on ${method} ${pathname}: ${String(error)}\n`);
       sendError(res, 500, 'INTERNAL_ERROR', 'サーバー内部エラーが発生しました。');
     }
   });

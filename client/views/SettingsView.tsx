@@ -3,6 +3,9 @@ import {
   ApiError,
   createStaffRequest,
   fetchAllStaff,
+  fetchLocalReservations,
+  syncLocalReservationsApi,
+  testReservationConnectionApi,
   updateSettingsRequest,
   updateStaffRequest,
 } from '../api.ts';
@@ -10,10 +13,15 @@ import { ModalDialog } from '../components/ModalDialog.tsx';
 import {
   EMPLOYMENT_TYPES,
   EMPLOYMENT_TYPE_LABELS,
+  RESERVATION_MODES,
+  RESERVATION_MODE_LABELS,
   STAFF_ROLES,
   STAFF_ROLE_LABELS,
   type ClinicSettings,
   type EmploymentType,
+  type IsoDate,
+  type ReservationAppointment,
+  type ReservationMode,
   type Staff,
   type StaffRole,
   type TimeHHMM,
@@ -64,6 +72,38 @@ export function SettingsView({
   const [overtimeThreshold, setOvertimeThreshold] = useState(
     String(settings.dailyOvertimeThresholdMinutes),
   );
+  const [paidLeaveNoticeDays, setPaidLeaveNoticeDays] = useState(
+    String(settings.paidLeaveNoticeDays),
+  );
+  const [minStaffPerDay, setMinStaffPerDay] = useState(String(settings.minStaffPerDay));
+  const [minRoleDentist, setMinRoleDentist] = useState(String(settings.minStaffByRole.dentist));
+  const [minRoleHygienist, setMinRoleHygienist] = useState(
+    String(settings.minStaffByRole.hygienist),
+  );
+  const [minRoleAssistant, setMinRoleAssistant] = useState(
+    String(settings.minStaffByRole.assistant),
+  );
+  const [minRoleReceptionist, setMinRoleReceptionist] = useState(
+    String(settings.minStaffByRole.receptionist),
+  );
+  const [reservationMode, setReservationMode] = useState<ReservationMode>(
+    settings.reservationMode,
+  );
+  const [reservationApiUrl, setReservationApiUrl] = useState(settings.reservationApiUrl);
+  const [reservationTokenMode, setReservationTokenMode] = useState<'keep' | 'set' | 'clear'>(
+    'keep',
+  );
+  const [newReservationToken, setNewReservationToken] = useState('');
+  const [testingConn, setTestingConn] = useState(false);
+  const [connResult, setConnResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [localAppointments, setLocalAppointments] = useState<readonly ReservationAppointment[]>([]);
+  const [aptDate, setAptDate] = useState('');
+  const [aptStart, setAptStart] = useState('10:00');
+  const [aptEnd, setAptEnd] = useState('10:30');
+  const [aptPatient, setAptPatient] = useState('');
+  const [aptStaffCode, setAptStaffCode] = useState('');
+  const [aptTreatment, setAptTreatment] = useState('定期検診');
+  const [addingApt, setAddingApt] = useState(false);
   const [adminPinMode, setAdminPinMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newAdminPin, setNewAdminPin] = useState('');
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -76,7 +116,35 @@ export function SettingsView({
     setAfternoonStart(settings.afternoonStart);
     setAfternoonEnd(settings.afternoonEnd);
     setOvertimeThreshold(String(settings.dailyOvertimeThresholdMinutes));
+    setPaidLeaveNoticeDays(String(settings.paidLeaveNoticeDays));
+    setMinStaffPerDay(String(settings.minStaffPerDay));
+    setMinRoleDentist(String(settings.minStaffByRole.dentist));
+    setMinRoleHygienist(String(settings.minStaffByRole.hygienist));
+    setMinRoleAssistant(String(settings.minStaffByRole.assistant));
+    setMinRoleReceptionist(String(settings.minStaffByRole.receptionist));
+    setReservationMode(settings.reservationMode);
+    setReservationApiUrl(settings.reservationApiUrl);
   }, [settings]);
+
+  const loadReservations = useCallback(async () => {
+    try {
+      const res = await fetchLocalReservations(adminPin);
+      setLocalAppointments(res.appointments);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      onNotify(
+        error instanceof Error ? error.message : '連携予約データの取得に失敗しました。',
+        'error',
+      );
+    }
+  }, [adminPin, onUnauthorized, onNotify]);
+
+  useEffect(() => {
+    void loadReservations();
+  }, [loadReservations]);
 
   const loadStaff = useCallback(async () => {
     setLoading(true);
@@ -214,6 +282,13 @@ export function SettingsView({
             ? ({ kind: 'clear' } as const)
             : ({ kind: 'keep' } as const);
 
+      const reservationApiTokenAction =
+        reservationTokenMode === 'set' && newReservationToken.trim()
+          ? ({ kind: 'set', token: newReservationToken.trim() } as const)
+          : reservationTokenMode === 'clear'
+            ? ({ kind: 'clear' } as const)
+            : ({ kind: 'keep' } as const);
+
       await updateSettingsRequest(
         {
           clinicName,
@@ -222,6 +297,17 @@ export function SettingsView({
           afternoonStart: afternoonStart as TimeHHMM,
           afternoonEnd: afternoonEnd as TimeHHMM,
           dailyOvertimeThresholdMinutes: Number(overtimeThreshold),
+          paidLeaveNoticeDays: Number(paidLeaveNoticeDays),
+          minStaffPerDay: Number(minStaffPerDay),
+          minStaffByRole: {
+            dentist: Number(minRoleDentist),
+            hygienist: Number(minRoleHygienist),
+            assistant: Number(minRoleAssistant),
+            receptionist: Number(minRoleReceptionist),
+          },
+          reservationMode,
+          reservationApiUrl,
+          reservationApiTokenAction,
           adminPinAction,
         },
         adminPin,
@@ -234,6 +320,9 @@ export function SettingsView({
       }
       setAdminPinMode('keep');
       setNewAdminPin('');
+      setReservationTokenMode('keep');
+      setNewReservationToken('');
+      setConnResult(null);
       await onDataChanged();
       onNotify('医院設定を保存しました。', 'success');
     } catch (error) {
@@ -416,6 +505,194 @@ export function SettingsView({
             </div>
           </div>
 
+          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+            <div className="field">
+              <label htmlFor="set-notice-days">有給休暇の事前通告日数（日）</label>
+              <span id="set-notice-hint" className="hint">
+                デフォルトは30日前まで
+              </span>
+              <input
+                id="set-notice-days"
+                type="number"
+                required
+                min={0}
+                max={180}
+                value={paidLeaveNoticeDays}
+                onChange={(event) => setPaidLeaveNoticeDays(event.target.value)}
+                aria-describedby="set-notice-hint"
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="set-min-staff">1日あたり最低出勤スタッフ総数</label>
+              <span id="set-min-staff-hint" className="hint">
+                下回ると有給申請時に警告を表示
+              </span>
+              <input
+                id="set-min-staff"
+                type="number"
+                required
+                min={0}
+                max={100}
+                value={minStaffPerDay}
+                onChange={(event) => setMinStaffPerDay(event.target.value)}
+                aria-describedby="set-min-staff-hint"
+              />
+            </div>
+          </div>
+
+          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+            <div className="field">
+              <label htmlFor="set-min-dentist">最低 歯科医師（名）</label>
+              <input
+                id="set-min-dentist"
+                type="number"
+                required
+                min={0}
+                max={50}
+                value={minRoleDentist}
+                onChange={(event) => setMinRoleDentist(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="set-min-hygienist">最低 歯科衛生士（名）</label>
+              <input
+                id="set-min-hygienist"
+                type="number"
+                required
+                min={0}
+                max={50}
+                value={minRoleHygienist}
+                onChange={(event) => setMinRoleHygienist(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="set-min-assistant">最低 歯科助手（名）</label>
+              <input
+                id="set-min-assistant"
+                type="number"
+                required
+                min={0}
+                max={50}
+                value={minRoleAssistant}
+                onChange={(event) => setMinRoleAssistant(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="set-min-receptionist">最低 受付・事務（名）</label>
+              <input
+                id="set-min-receptionist"
+                type="number"
+                required
+                min={0}
+                max={50}
+                value={minRoleReceptionist}
+                onChange={(event) => setMinRoleReceptionist(event.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
+            <div className="field" style={{ flex: 1, minWidth: '240px' }}>
+              <label htmlFor="set-res-mode">予約管理アプリ連携モード</label>
+              <select
+                id="set-res-mode"
+                value={reservationMode}
+                onChange={(event) => setReservationMode(event.target.value as ReservationMode)}
+              >
+                {RESERVATION_MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {RESERVATION_MODE_LABELS[mode]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {reservationMode === 'http' ? (
+              <>
+                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
+                  <label htmlFor="set-res-url">外部予約API URL</label>
+                  <span className="hint">
+                    例: http://localhost:4000/api/appointments
+                  </span>
+                  <input
+                    id="set-res-url"
+                    type="url"
+                    value={reservationApiUrl}
+                    onChange={(event) => setReservationApiUrl(event.target.value)}
+                    placeholder="http://localhost:4000/api/appointments"
+                  />
+                </div>
+                <div className="field" style={{ minWidth: '200px' }}>
+                  <label htmlFor="set-res-tok-mode">
+                    認証トークン（現在: {settings.reservationApiHasToken ? '設定済' : '未設定'}）
+                  </label>
+                  <select
+                    id="set-res-tok-mode"
+                    value={reservationTokenMode}
+                    onChange={(event) =>
+                      setReservationTokenMode(event.target.value as 'keep' | 'set' | 'clear')
+                    }
+                  >
+                    <option value="keep">現在の設定を維持</option>
+                    <option value="set">新しいトークンを設定</option>
+                    <option value="clear">トークンを解除</option>
+                  </select>
+                </div>
+                {reservationTokenMode === 'set' ? (
+                  <div className="field" style={{ minWidth: '200px' }}>
+                    <label htmlFor="set-res-tok">Bearer トークン</label>
+                    <input
+                      id="set-res-tok"
+                      type="password"
+                      value={newReservationToken}
+                      onChange={(event) => setNewReservationToken(event.target.value)}
+                      placeholder="APIトークン"
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+
+          <div className="action-group" style={{ marginBottom: '1rem' }}>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={testingConn}
+              onClick={async () => {
+                setTestingConn(true);
+                setConnResult(null);
+                try {
+                  const res = await testReservationConnectionApi(adminPin);
+                  setConnResult({ ok: res.ok, message: res.message });
+                } catch (error) {
+                  if (error instanceof ApiError && error.status === 401) {
+                    onUnauthorized();
+                    return;
+                  }
+                  setConnResult({
+                    ok: false,
+                    message: error instanceof Error ? error.message : '接続テストに失敗しました。',
+                  });
+                } finally {
+                  setTestingConn(false);
+                }
+              }}
+            >
+              {testingConn ? 'テスト中...' : '予約連携を接続テスト'}
+            </button>
+            <span className="hint">設定を変更した場合は先に保存してからテストしてください。</span>
+          </div>
+
+          {connResult ? (
+            <div
+              className={connResult.ok ? 'inline-success' : 'inline-alert'}
+              role="status"
+              style={{ marginBottom: '1rem' }}
+            >
+              {connResult.message}
+            </div>
+          ) : null}
+
           <div className="status-box" style={{ marginBottom: '1rem' }}>
             <div className="field" style={{ flex: 1, minWidth: '220px' }}>
               <label htmlFor="set-admin-pin-mode">
@@ -471,6 +748,148 @@ export function SettingsView({
             {savingSettings ? '保存中...' : '医院設定を保存'}
           </button>
         </form>
+
+        <details style={{ marginTop: '1.25rem' }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+            予約管理アプリ連携のAPI仕様・デモ予約データの追加
+          </summary>
+          <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+            <div className="inline-info">
+              外部予約管理アプリからは <code>GET ?date=YYYY-MM-DD&amp;staffCode=...&amp;staffName=...</code>{' '}
+              に対し、<code>{`{ "appointments": [{ "id", "date", "startTime", "endTime", "patientName", "staffCode", "staffName", "treatment" }] }`}</code>{' '}
+              を返すか、<code>POST /api/integrations/reservations/sync</code> で同期できます。
+            </div>
+            <form
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!aptDate || !aptPatient || !aptStaffCode) return;
+                const target = allStaff.find((s) => s.staffCode === aptStaffCode);
+                setAddingApt(true);
+                try {
+                  await syncLocalReservationsApi(
+                    [
+                      {
+                        id: `manual-${Date.now()}`,
+                        appointmentDate: aptDate as IsoDate,
+                        startTime: aptStart as TimeHHMM,
+                        endTime: aptEnd as TimeHHMM,
+                        patientName: aptPatient,
+                        staffCode: aptStaffCode,
+                        staffName: target?.name ?? '',
+                        treatment: aptTreatment || '診療',
+                      },
+                    ],
+                    adminPin,
+                  );
+                  setAptPatient('');
+                  await loadReservations();
+                  onNotify('連携予約データを追加しました。', 'success');
+                } catch (error) {
+                  if (error instanceof ApiError && error.status === 401) {
+                    onUnauthorized();
+                    return;
+                  }
+                  onNotify(error instanceof Error ? error.message : '追加に失敗しました。', 'error');
+                } finally {
+                  setAddingApt(false);
+                }
+              }}
+            >
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="apt-date">予約日</label>
+                  <input
+                    id="apt-date"
+                    type="date"
+                    required
+                    value={aptDate}
+                    onChange={(event) => setAptDate(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="apt-staff">担当スタッフ</label>
+                  <select
+                    id="apt-staff"
+                    required
+                    value={aptStaffCode}
+                    onChange={(event) => setAptStaffCode(event.target.value)}
+                  >
+                    <option value="">選択してください</option>
+                    {allStaff.map((member) => (
+                      <option key={member.id} value={member.staffCode}>
+                        {member.staffCode} / {member.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="apt-patient">患者名</label>
+                  <input
+                    id="apt-patient"
+                    type="text"
+                    required
+                    value={aptPatient}
+                    onChange={(event) => setAptPatient(event.target.value)}
+                    placeholder="例: 佐々木 健太"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="apt-start">開始〜終了</label>
+                  <div className="action-group" style={{ flexWrap: 'nowrap' }}>
+                    <input
+                      id="apt-start"
+                      type="time"
+                      required
+                      value={aptStart}
+                      onChange={(event) => setAptStart(event.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                    <span>〜</span>
+                    <input
+                      type="time"
+                      aria-label="予約終了時刻"
+                      required
+                      value={aptEnd}
+                      onChange={(event) => setAptEnd(event.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="apt-treatment">診療内容</label>
+                  <input
+                    id="apt-treatment"
+                    type="text"
+                    value={aptTreatment}
+                    onChange={(event) => setAptTreatment(event.target.value)}
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="btn btn-outline btn-sm"
+                style={{ marginTop: '0.6rem' }}
+                disabled={addingApt}
+              >
+                {addingApt ? '追加中...' : 'デモ/同期予約を追加'}
+              </button>
+            </form>
+            {localAppointments.length > 0 ? (
+              <ul className="audit-list">
+                {localAppointments.map((apt) => (
+                  <li key={apt.id} className="audit-item">
+                    {apt.appointmentDate} {apt.startTime}〜{apt.endTime} / {apt.staffName}（
+                    {apt.staffCode}） / {apt.patientName} 様（{apt.treatment}）
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="hint" style={{ margin: 0 }}>
+                登録済みのデモ・同期予約はありません。
+              </p>
+            )}
+          </div>
+        </details>
       </section>
 
       <ModalDialog

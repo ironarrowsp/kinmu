@@ -3,16 +3,30 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { aggregateMonthlySummary, calculateDayMetrics } from '../shared/domain/calculation.ts';
 import {
+  evaluateLeaveRequest,
+  getPaidLeaveDayCost,
+  isPaidLeaveType,
+} from '../shared/domain/leaveWarnings.ts';
+import {
   attendanceRecordIdSchema,
   auditLogIdSchema,
   isoDateSchema,
   isoTimestampSchema,
+  leaveRequestIdSchema,
+  leaveRequestStatusSchema,
+  leaveWarningSchema,
+  minStaffByRoleSchema,
+  paidLeaveLedgerIdSchema,
   staffIdSchema,
   timeHHMMSchema,
   workStatusSchema,
   type attendanceCorrectionSchema,
+  type createLeaveRequestSchema,
   type createStaffSchema,
+  type decideLeaveRequestSchema,
+  type grantPaidLeaveSchema,
   type punchRequestSchema,
+  type syncReservationsSchema,
   type updateSettingsSchema,
   type updateStaffSchema,
 } from '../shared/domain/schemas.ts';
@@ -20,6 +34,9 @@ import { applyPunch } from '../shared/domain/stateMachine.ts';
 import { diffMinutes, fromJstDateAndTime, toJstDate } from '../shared/domain/time.ts';
 import {
   EMPLOYMENT_TYPES,
+  LEAVE_TYPES,
+  PAID_LEAVE_LEDGER_KINDS,
+  RESERVATION_MODES,
   STAFF_ROLES,
   type AttendanceRecord,
   type AttendanceRecordId,
@@ -29,13 +46,25 @@ import {
   type CompletedBreak,
   type IsoDate,
   type IsoTimestamp,
+  type LeavePrecheckResult,
+  type LeaveRequest,
+  type LeaveRequestId,
+  type LeaveRequestWithContext,
+  type LeaveType,
   type MonthlyStaffSummary,
+  type PaidLeaveLedgerEntry,
+  type ReservationAppointment,
   type Staff,
   type StaffId,
+  type StaffPaidLeaveOverview,
   type WorkStatus,
   type YearMonth,
 } from '../shared/domain/types.ts';
 import { hashPin, verifyPinHash, withTransaction } from './db.ts';
+import {
+  fetchStaffAppointmentsForDate,
+  mapLocalReservationRow,
+} from './reservationAdapter.ts';
 
 export type DomainErrorCode =
   | 'VALIDATION_ERROR'
@@ -62,7 +91,39 @@ const settingsRowSchema = z.object({
   afternoon_end: timeHHMMSchema,
   daily_overtime_threshold_minutes: z.number(),
   admin_pin_hash: z.string().nullable(),
+  paid_leave_notice_days: z.number(),
+  min_staff_per_day: z.number(),
+  min_staff_by_role_json: z.string(),
+  reservation_mode: z.enum(RESERVATION_MODES),
+  reservation_api_url: z.string(),
+  reservation_api_token: z.string().nullable(),
   updated_at: isoTimestampSchema,
+});
+
+const leaveRequestRowSchema = z.object({
+  id: leaveRequestIdSchema,
+  staff_id: staffIdSchema,
+  target_date: isoDateSchema,
+  leave_type: z.enum(LEAVE_TYPES),
+  reason: z.string(),
+  status_json: z.string(),
+  status_kind: z.enum(['pending', 'approved', 'rejected', 'cancelled']),
+  days_in_advance_at_submit: z.number(),
+  warning_snapshot_json: z.string(),
+  created_at: isoTimestampSchema,
+  updated_at: isoTimestampSchema,
+});
+
+const paidLeaveLedgerRowSchema = z.object({
+  id: paidLeaveLedgerIdSchema,
+  staff_id: staffIdSchema,
+  entry_kind: z.enum(PAID_LEAVE_LEDGER_KINDS),
+  delta_days: z.number(),
+  balance_after: z.number(),
+  target_date: isoDateSchema.nullable(),
+  note: z.string(),
+  actor: z.string(),
+  created_at: isoTimestampSchema,
 });
 
 const staffRowSchema = z.object({
@@ -144,12 +205,15 @@ function mapAttendanceRow(row: unknown): AttendanceRecord {
 function getSettingsInternal(db: DatabaseSync): {
   settings: ClinicSettings;
   adminPinHash: string | null;
+  reservationApiToken: string | null;
 } {
   const row = db.prepare('SELECT * FROM clinic_settings WHERE id = 1').get();
   if (!row) {
     throw new DomainError('NOT_FOUND', 404, '医院設定が見つかりません。');
   }
   const parsed = settingsRowSchema.parse(row);
+  const roleJson: unknown = JSON.parse(parsed.min_staff_by_role_json);
+  const minStaffByRole = minStaffByRoleSchema.parse(roleJson);
   return {
     settings: {
       clinicName: parsed.clinic_name,
@@ -159,14 +223,32 @@ function getSettingsInternal(db: DatabaseSync): {
       afternoonEnd: parsed.afternoon_end,
       dailyOvertimeThresholdMinutes: parsed.daily_overtime_threshold_minutes,
       adminPinEnabled: parsed.admin_pin_hash !== null,
+      paidLeaveNoticeDays: parsed.paid_leave_notice_days,
+      minStaffPerDay: parsed.min_staff_per_day,
+      minStaffByRole,
+      reservationMode: parsed.reservation_mode,
+      reservationApiUrl: parsed.reservation_api_url,
+      reservationApiHasToken: parsed.reservation_api_token !== null,
       updatedAt: parsed.updated_at,
     },
     adminPinHash: parsed.admin_pin_hash,
+    reservationApiToken: parsed.reservation_api_token,
   };
 }
 
 export function getSettings(db: DatabaseSync): ClinicSettings {
   return getSettingsInternal(db).settings;
+}
+
+export function getSettingsWithToken(db: DatabaseSync): {
+  settings: ClinicSettings;
+  reservationApiToken: string | null;
+} {
+  const internal = getSettingsInternal(db);
+  return {
+    settings: internal.settings,
+    reservationApiToken: internal.reservationApiToken,
+  };
 }
 
 export function verifyAdminPin(db: DatabaseSync, pin: string): boolean {
@@ -198,6 +280,33 @@ export function updateSettings(
       nextPinHash = null;
     }
 
+    let nextApiToken = current.reservationApiToken;
+    if (input.reservationApiTokenAction.kind === 'set') {
+      nextApiToken = input.reservationApiTokenAction.token;
+    } else if (input.reservationApiTokenAction.kind === 'clear') {
+      nextApiToken = null;
+    }
+
+    if (input.reservationMode === 'http' && input.reservationApiUrl.length > 0) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.reservationApiUrl);
+      } catch {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          400,
+          '外部予約アプリAPIのURLは http:// または https:// で指定してください。',
+        );
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          400,
+          '外部予約アプリAPIのURLは http:// または https:// で指定してください。',
+        );
+      }
+    }
+
     db.prepare(
       `UPDATE clinic_settings
        SET clinic_name = ?,
@@ -207,6 +316,12 @@ export function updateSettings(
            afternoon_end = ?,
            daily_overtime_threshold_minutes = ?,
            admin_pin_hash = ?,
+           paid_leave_notice_days = ?,
+           min_staff_per_day = ?,
+           min_staff_by_role_json = ?,
+           reservation_mode = ?,
+           reservation_api_url = ?,
+           reservation_api_token = ?,
            updated_at = ?
        WHERE id = 1`,
     ).run(
@@ -217,6 +332,12 @@ export function updateSettings(
       input.afternoonEnd,
       input.dailyOvertimeThresholdMinutes,
       nextPinHash,
+      input.paidLeaveNoticeDays,
+      input.minStaffPerDay,
+      JSON.stringify(input.minStaffByRole),
+      input.reservationMode,
+      input.reservationApiUrl,
+      nextApiToken,
       now,
     );
 
@@ -622,4 +743,672 @@ export function getMonthlySummaries(
   const staffList = listStaff(db);
   const records = getRawRecordsByMonth(db, month);
   return aggregateMonthlySummary(staffList, records, month, settings, referenceDate, now);
+}
+
+function mapLeaveRequestRow(row: unknown): LeaveRequest {
+  const parsed = leaveRequestRowSchema.parse(row);
+  const statusParsed: unknown = JSON.parse(parsed.status_json);
+  const warningsParsed: unknown = JSON.parse(parsed.warning_snapshot_json);
+  return {
+    id: parsed.id,
+    staffId: parsed.staff_id,
+    targetDate: parsed.target_date,
+    leaveType: parsed.leave_type,
+    reason: parsed.reason,
+    status: leaveRequestStatusSchema.parse(statusParsed),
+    daysInAdvanceAtSubmit: parsed.days_in_advance_at_submit,
+    warningSnapshot: z.array(leaveWarningSchema).parse(warningsParsed),
+    createdAt: parsed.created_at,
+    updatedAt: parsed.updated_at,
+  };
+}
+
+function getLeaveRequestInternal(db: DatabaseSync, requestId: LeaveRequestId): LeaveRequest {
+  const row = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(requestId);
+  if (!row) {
+    throw new DomainError('NOT_FOUND', 404, '休暇申請が見つかりません。');
+  }
+  return mapLeaveRequestRow(row);
+}
+
+function getAbsentStaffIdsOnDate(
+  db: DatabaseSync,
+  date: IsoDate,
+  excludeRequestId?: LeaveRequestId,
+): Set<StaffId> {
+  const absent = new Set<StaffId>();
+
+  const requestRows = excludeRequestId
+    ? db
+        .prepare(
+          `SELECT staff_id FROM leave_requests
+           WHERE target_date = ? AND status_kind IN ('pending', 'approved') AND id != ?`,
+        )
+        .all(date, excludeRequestId)
+    : db
+        .prepare(
+          `SELECT staff_id FROM leave_requests
+           WHERE target_date = ? AND status_kind IN ('pending', 'approved')`,
+        )
+        .all(date);
+
+  for (const row of requestRows) {
+    if (typeof row.staff_id === 'string') {
+      absent.add(row.staff_id as StaffId);
+    }
+  }
+
+  const attendanceRows = db
+    .prepare('SELECT staff_id, status_json FROM attendance_records WHERE work_date = ?')
+    .all(date);
+  for (const row of attendanceRows) {
+    if (typeof row.staff_id !== 'string' || typeof row.status_json !== 'string') continue;
+    const status = parseStatusJson(row.status_json);
+    if (status.kind === 'leave') {
+      absent.add(row.staff_id as StaffId);
+    }
+  }
+
+  return absent;
+}
+
+function getPendingPaidLeaveDays(
+  db: DatabaseSync,
+  staffId: StaffId,
+  excludeRequestId?: LeaveRequestId,
+): number {
+  const rows = excludeRequestId
+    ? db
+        .prepare(
+          `SELECT leave_type FROM leave_requests
+           WHERE staff_id = ? AND status_kind = 'pending' AND id != ?`,
+        )
+        .all(staffId, excludeRequestId)
+    : db
+        .prepare(
+          `SELECT leave_type FROM leave_requests
+           WHERE staff_id = ? AND status_kind = 'pending'`,
+        )
+        .all(staffId);
+
+  let total = 0;
+  for (const row of rows) {
+    if (typeof row.leave_type === 'string') {
+      const parsed = z.enum(LEAVE_TYPES).safeParse(row.leave_type);
+      if (parsed.success) {
+        total += getPaidLeaveDayCost(parsed.data);
+      }
+    }
+  }
+  return total;
+}
+
+export async function precheckLeaveRequest(
+  db: DatabaseSync,
+  params: {
+    staffId: StaffId;
+    targetDate: IsoDate;
+    leaveType: LeaveType;
+    today: IsoDate;
+    excludeRequestId?: LeaveRequestId;
+  },
+): Promise<LeavePrecheckResult> {
+  const { settings, reservationApiToken } = getSettingsInternal(db);
+  const { staff } = getStaffInternal(db, params.staffId);
+  const activeStaff = listStaff(db, { activeOnly: true });
+  const absentStaffIdsOnDate = getAbsentStaffIdsOnDate(
+    db,
+    params.targetDate,
+    params.excludeRequestId,
+  );
+  const pendingDays = getPendingPaidLeaveDays(db, params.staffId, params.excludeRequestId);
+  const availablePaidLeaveBalance = Math.max(0, staff.paidLeaveBalance - pendingDays);
+
+  const reservationResult = await fetchStaffAppointmentsForDate({
+    db,
+    settings,
+    apiToken: reservationApiToken,
+    staff,
+    date: params.targetDate,
+  });
+
+  return evaluateLeaveRequest({
+    staff,
+    targetDate: params.targetDate,
+    leaveType: params.leaveType,
+    today: params.today,
+    settings,
+    activeStaff,
+    absentStaffIdsOnDate,
+    availablePaidLeaveBalance,
+    reservationResult,
+  });
+}
+
+export async function listLeaveRequests(
+  db: DatabaseSync,
+  options: {
+    statusFilter?: 'all' | 'pending' | 'approved' | 'rejected' | 'cancelled';
+    today: IsoDate;
+  },
+): Promise<readonly LeaveRequestWithContext[]> {
+  const statusFilter = options.statusFilter ?? 'all';
+  const rows =
+    statusFilter === 'all'
+      ? db
+          .prepare('SELECT * FROM leave_requests ORDER BY target_date ASC, created_at DESC')
+          .all()
+      : db
+          .prepare(
+            'SELECT * FROM leave_requests WHERE status_kind = ? ORDER BY target_date ASC, created_at DESC',
+          )
+          .all(statusFilter);
+
+  const staffMap = new Map(listStaff(db).map((member) => [member.id, member]));
+  const activeStaff = listStaff(db, { activeOnly: true });
+  const { settings, reservationApiToken } = getSettingsInternal(db);
+
+  const results: LeaveRequestWithContext[] = [];
+  for (const row of rows) {
+    const request = mapLeaveRequestRow(row);
+    const staff = staffMap.get(request.staffId);
+    if (!staff) continue;
+
+    const absentStaffIdsOnDate = getAbsentStaffIdsOnDate(db, request.targetDate, request.id);
+    const pendingDays = getPendingPaidLeaveDays(db, request.staffId, request.id);
+    const availablePaidLeaveBalance =
+      request.status.kind === 'approved'
+        ? staff.paidLeaveBalance
+        : Math.max(0, staff.paidLeaveBalance - pendingDays);
+
+    const reservationResult = await fetchStaffAppointmentsForDate({
+      db,
+      settings,
+      apiToken: reservationApiToken,
+      staff,
+      date: request.targetDate,
+    });
+
+    const precheck = evaluateLeaveRequest({
+      staff,
+      targetDate: request.targetDate,
+      leaveType: request.leaveType,
+      today: options.today,
+      settings,
+      activeStaff,
+      absentStaffIdsOnDate,
+      availablePaidLeaveBalance,
+      reservationResult,
+    });
+
+    results.push({ request, staff, precheck });
+  }
+
+  return results;
+}
+
+export async function createLeaveRequest(
+  db: DatabaseSync,
+  input: z.infer<typeof createLeaveRequestSchema>,
+  today: IsoDate,
+  now: IsoTimestamp,
+): Promise<LeaveRequestWithContext> {
+  const { staff, pinHash } = getStaffInternal(db, input.staffId);
+  if (!staff.isActive) {
+    throw new DomainError('CONFLICT', 409, '退職・無効化されたスタッフは申請できません。');
+  }
+  if (pinHash !== null) {
+    if (!input.pin || !verifyPinHash(input.pin, pinHash)) {
+      throw new DomainError('UNAUTHORIZED', 401, 'PINコードが正しくありません。');
+    }
+  }
+
+  const precheck = await precheckLeaveRequest(db, {
+    staffId: input.staffId,
+    targetDate: input.targetDate,
+    leaveType: input.leaveType,
+    today,
+  });
+
+  if (!precheck.eligible) {
+    const noticeWarning = precheck.warnings.find((w) => w.kind === 'insufficient_notice');
+    if (noticeWarning && noticeWarning.kind === 'insufficient_notice') {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        400,
+        `有給休暇は${noticeWarning.requiredDays}日以上前に申請してください（最短申請可能日: ${noticeWarning.earliestEligibleDate}）。`,
+      );
+    }
+    const balanceWarning = precheck.warnings.find((w) => w.kind === 'insufficient_balance');
+    if (balanceWarning && balanceWarning.kind === 'insufficient_balance') {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        400,
+        `有給残日数が不足しています（必要: ${balanceWarning.requiredDays}日 / 利用可能: ${balanceWarning.availableBalance}日）。`,
+      );
+    }
+    throw new DomainError('VALIDATION_ERROR', 400, '過去日の休暇申請はできません。');
+  }
+
+  const requestId = `lreq-${randomUUID()}` as LeaveRequestId;
+
+  withTransaction(db, () => {
+    const duplicate = db
+      .prepare(
+        `SELECT id FROM leave_requests
+         WHERE staff_id = ? AND target_date = ? AND status_kind IN ('pending', 'approved')`,
+      )
+      .get(input.staffId, input.targetDate);
+    if (duplicate) {
+      throw new DomainError('CONFLICT', 409, '同じ日付の休暇申請がすでに存在します。');
+    }
+
+    db.prepare(
+      `INSERT INTO leave_requests (
+        id, staff_id, target_date, leave_type, reason, status_json, status_kind,
+        days_in_advance_at_submit, warning_snapshot_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    ).run(
+      requestId,
+      input.staffId,
+      input.targetDate,
+      input.leaveType,
+      input.reason,
+      JSON.stringify({ kind: 'pending' }),
+      precheck.daysInAdvance,
+      JSON.stringify(precheck.warnings),
+      now,
+      now,
+    );
+  });
+
+  const request = getLeaveRequestInternal(db, requestId);
+  return { request, staff, precheck };
+}
+
+export async function decideLeaveRequest(
+  db: DatabaseSync,
+  requestId: LeaveRequestId,
+  input: z.infer<typeof decideLeaveRequestSchema>,
+  today: IsoDate,
+  now: IsoTimestamp,
+): Promise<LeaveRequestWithContext> {
+  const existing = getLeaveRequestInternal(db, requestId);
+  if (existing.status.kind !== 'pending') {
+    throw new DomainError('CONFLICT', 409, 'この申請はすでに処理されています。');
+  }
+
+  const precheck =
+    input.decision === 'approve'
+      ? await precheckLeaveRequest(db, {
+          staffId: existing.staffId,
+          targetDate: existing.targetDate,
+          leaveType: existing.leaveType,
+          today,
+          excludeRequestId: requestId,
+        })
+      : {
+          eligible: false,
+          daysInAdvance: existing.daysInAdvanceAtSubmit,
+          earliestEligibleDate: existing.targetDate,
+          remainingStaffCount: 0,
+          totalActiveStaff: 0,
+          remainingRoleCount: 0,
+          requiredBalance: 0,
+          availableBalance: 0,
+          warnings: existing.warningSnapshot,
+        };
+
+  const updatedStaff = withTransaction(db, () => {
+    const current = getLeaveRequestInternal(db, requestId);
+    if (current.status.kind !== 'pending') {
+      throw new DomainError('CONFLICT', 409, 'この申請はすでに処理されています。');
+    }
+
+    const { staff } = getStaffInternal(db, current.staffId);
+
+    if (input.decision === 'reject') {
+      const rejectedStatus = {
+        kind: 'rejected' as const,
+        decidedBy: input.actor,
+        decidedAt: now,
+        decisionNote: input.decisionNote,
+      };
+      db.prepare(
+        `UPDATE leave_requests
+         SET status_json = ?, status_kind = 'rejected', updated_at = ?
+         WHERE id = ?`,
+      ).run(JSON.stringify(rejectedStatus), now, requestId);
+      return staff;
+    }
+
+    const cost = getPaidLeaveDayCost(current.leaveType);
+    let nextBalance = staff.paidLeaveBalance;
+    if (cost > 0) {
+      if (staff.paidLeaveBalance < cost) {
+        throw new DomainError(
+          'CONFLICT',
+          409,
+          `有給残日数が不足しています（必要: ${cost}日 / 残: ${staff.paidLeaveBalance}日）。`,
+        );
+      }
+      nextBalance = Math.round((staff.paidLeaveBalance - cost) * 10) / 10;
+      db.prepare('UPDATE staff SET paid_leave_balance = ?, updated_at = ? WHERE id = ?').run(
+        nextBalance,
+        now,
+        staff.id,
+      );
+      db.prepare(
+        `INSERT INTO paid_leave_ledger (
+          id, staff_id, entry_kind, delta_days, balance_after, target_date, note, actor, created_at
+        ) VALUES (?, ?, 'use', ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        `led-${randomUUID()}`,
+        staff.id,
+        -cost,
+        nextBalance,
+        current.targetDate,
+        `休暇申請承認: ${current.reason}`,
+        input.actor,
+        now,
+      );
+    }
+
+    const leaveStatus: WorkStatus = {
+      kind: 'leave',
+      leaveType: current.leaveType,
+      note: current.reason,
+    };
+    const existingAttendanceRow = db
+      .prepare('SELECT * FROM attendance_records WHERE staff_id = ? AND work_date = ?')
+      .get(staff.id, current.targetDate);
+    const existingAttendance = existingAttendanceRow
+      ? mapAttendanceRow(existingAttendanceRow)
+      : null;
+    const recordId = (existingAttendance?.id ?? `rec-${randomUUID()}`) as AttendanceRecordId;
+    const beforeJson = existingAttendance ? JSON.stringify(existingAttendance.status) : null;
+    const afterJson = JSON.stringify(leaveStatus);
+
+    if (existingAttendance) {
+      db.prepare(
+        'UPDATE attendance_records SET status_json = ?, note = ?, updated_at = ? WHERE id = ?',
+      ).run(afterJson, current.reason, now, recordId);
+    } else {
+      db.prepare(
+        `INSERT INTO attendance_records (id, staff_id, work_date, status_json, note, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(recordId, staff.id, current.targetDate, afterJson, current.reason, now);
+    }
+
+    db.prepare(
+      `INSERT INTO audit_logs (
+        id, record_id, actor, reason, before_status_json, after_status_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `aud-${randomUUID()}`,
+      recordId,
+      input.actor,
+      `有給・休暇申請の承認（${current.reason}）`,
+      beforeJson,
+      afterJson,
+      now,
+    );
+
+    const approvedStatus = {
+      kind: 'approved' as const,
+      decidedBy: input.actor,
+      decidedAt: now,
+      decisionNote: input.decisionNote,
+    };
+    db.prepare(
+      `UPDATE leave_requests
+       SET status_json = ?, status_kind = 'approved', warning_snapshot_json = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(JSON.stringify(approvedStatus), JSON.stringify(precheck.warnings), now, requestId);
+
+    return getStaffInternal(db, staff.id).staff;
+  });
+
+  const request = getLeaveRequestInternal(db, requestId);
+  return { request, staff: updatedStaff, precheck };
+}
+
+export function cancelLeaveRequest(
+  db: DatabaseSync,
+  requestId: LeaveRequestId,
+  options: {
+    adminAuthorized: boolean;
+    staffPin: string | undefined;
+    today: IsoDate;
+    now: IsoTimestamp;
+  },
+): LeaveRequest {
+  return withTransaction(db, () => {
+    const current = getLeaveRequestInternal(db, requestId);
+    if (current.status.kind !== 'pending' && current.status.kind !== 'approved') {
+      throw new DomainError('CONFLICT', 409, 'この申請は取り消せません。');
+    }
+
+    const { staff, pinHash } = getStaffInternal(db, current.staffId);
+    if (!options.adminAuthorized) {
+      if (current.status.kind === 'approved') {
+        throw new DomainError('UNAUTHORIZED', 401, '承認済の休暇を取り消すには管理者認証が必要です。');
+      }
+      if (pinHash !== null && (!options.staffPin || !verifyPinHash(options.staffPin, pinHash))) {
+        throw new DomainError('UNAUTHORIZED', 401, 'PINコードが正しくありません。');
+      }
+    }
+
+    if (current.status.kind === 'approved' && isPaidLeaveType(current.leaveType)) {
+      const refund = getPaidLeaveDayCost(current.leaveType);
+      const nextBalance = Math.round((staff.paidLeaveBalance + refund) * 10) / 10;
+      db.prepare('UPDATE staff SET paid_leave_balance = ?, updated_at = ? WHERE id = ?').run(
+        nextBalance,
+        options.now,
+        staff.id,
+      );
+      db.prepare(
+        `INSERT INTO paid_leave_ledger (
+          id, staff_id, entry_kind, delta_days, balance_after, target_date, note, actor, created_at
+        ) VALUES (?, ?, 'refund', ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        `led-${randomUUID()}`,
+        staff.id,
+        refund,
+        nextBalance,
+        current.targetDate,
+        '承認済休暇の取消による返還',
+        options.adminAuthorized ? '管理者' : staff.name,
+        options.now,
+      );
+    }
+
+    if (current.status.kind === 'approved' && current.targetDate >= options.today) {
+      const existingAttendanceRow = db
+        .prepare('SELECT id, status_json FROM attendance_records WHERE staff_id = ? AND work_date = ?')
+        .get(staff.id, current.targetDate);
+      if (
+        existingAttendanceRow &&
+        typeof existingAttendanceRow.id === 'string' &&
+        typeof existingAttendanceRow.status_json === 'string'
+      ) {
+        const st = parseStatusJson(existingAttendanceRow.status_json);
+        if (st.kind === 'leave') {
+          db.prepare('DELETE FROM audit_logs WHERE record_id = ?').run(existingAttendanceRow.id);
+          db.prepare('DELETE FROM attendance_records WHERE id = ?').run(existingAttendanceRow.id);
+        }
+      }
+    }
+
+    const cancelledStatus = {
+      kind: 'cancelled' as const,
+      cancelledAt: options.now,
+    };
+    db.prepare(
+      `UPDATE leave_requests
+       SET status_json = ?, status_kind = 'cancelled', updated_at = ?
+       WHERE id = ?`,
+    ).run(JSON.stringify(cancelledStatus), options.now, requestId);
+
+    return getLeaveRequestInternal(db, requestId);
+  });
+}
+
+export function grantPaidLeave(
+  db: DatabaseSync,
+  staffId: StaffId,
+  input: z.infer<typeof grantPaidLeaveSchema>,
+  now: IsoTimestamp,
+): { staff: Staff; entry: PaidLeaveLedgerEntry } {
+  return withTransaction(db, () => {
+    const { staff } = getStaffInternal(db, staffId);
+    const nextBalance = Math.round((staff.paidLeaveBalance + input.deltaDays) * 10) / 10;
+    if (nextBalance < 0) {
+      throw new DomainError('VALIDATION_ERROR', 400, '有給残日数は0未満にできません。');
+    }
+
+    db.prepare('UPDATE staff SET paid_leave_balance = ?, updated_at = ? WHERE id = ?').run(
+      nextBalance,
+      now,
+      staffId,
+    );
+
+    const entryKind = input.deltaDays > 0 ? 'grant' : 'adjust';
+    const ledgerId = `led-${randomUUID()}`;
+    db.prepare(
+      `INSERT INTO paid_leave_ledger (
+        id, staff_id, entry_kind, delta_days, balance_after, target_date, note, actor, created_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    ).run(ledgerId, staffId, entryKind, input.deltaDays, nextBalance, input.note, input.actor, now);
+
+    const row = db.prepare('SELECT * FROM paid_leave_ledger WHERE id = ?').get(ledgerId);
+    const parsed = paidLeaveLedgerRowSchema.parse(row);
+    const entry: PaidLeaveLedgerEntry = {
+      id: parsed.id,
+      staffId: parsed.staff_id,
+      entryKind: parsed.entry_kind,
+      deltaDays: parsed.delta_days,
+      balanceAfter: parsed.balance_after,
+      targetDate: parsed.target_date,
+      note: parsed.note,
+      actor: parsed.actor,
+      createdAt: parsed.created_at,
+    };
+
+    return { staff: getStaffInternal(db, staffId).staff, entry };
+  });
+}
+
+export function listPaidLeaveLedger(
+  db: DatabaseSync,
+  staffId: StaffId,
+): readonly PaidLeaveLedgerEntry[] {
+  getStaffInternal(db, staffId);
+  const rows = db
+    .prepare('SELECT * FROM paid_leave_ledger WHERE staff_id = ? ORDER BY created_at DESC')
+    .all(staffId);
+  return rows.map((row) => {
+    const parsed = paidLeaveLedgerRowSchema.parse(row);
+    return {
+      id: parsed.id,
+      staffId: parsed.staff_id,
+      entryKind: parsed.entry_kind,
+      deltaDays: parsed.delta_days,
+      balanceAfter: parsed.balance_after,
+      targetDate: parsed.target_date,
+      note: parsed.note,
+      actor: parsed.actor,
+      createdAt: parsed.created_at,
+    };
+  });
+}
+
+export function listPaidLeaveOverview(
+  db: DatabaseSync,
+  year: string,
+): readonly StaffPaidLeaveOverview[] {
+  const staffList = listStaff(db, { activeOnly: true });
+  const attendanceRows = db
+    .prepare('SELECT staff_id, status_json FROM attendance_records WHERE work_date LIKE ?')
+    .all(`${year}-%`);
+
+  const usedByStaff = new Map<string, number>();
+  for (const row of attendanceRows) {
+    if (typeof row.staff_id !== 'string' || typeof row.status_json !== 'string') continue;
+    const status = parseStatusJson(row.status_json);
+    if (status.kind === 'leave') {
+      const cost = getPaidLeaveDayCost(status.leaveType);
+      if (cost > 0) {
+        usedByStaff.set(row.staff_id, (usedByStaff.get(row.staff_id) ?? 0) + cost);
+      }
+    }
+  }
+
+  return staffList.map((staff) => {
+    const usedDaysInYear = Math.round((usedByStaff.get(staff.id) ?? 0) * 10) / 10;
+    const pendingDays = Math.round(getPendingPaidLeaveDays(db, staff.id) * 10) / 10;
+    const availableBalance = Math.max(0, Math.round((staff.paidLeaveBalance - pendingDays) * 10) / 10);
+    const annualObligationTarget = 5;
+    const obligationRemaining = Math.max(
+      0,
+      Math.round((annualObligationTarget - usedDaysInYear) * 10) / 10,
+    );
+    return {
+      staff,
+      usedDaysInYear,
+      pendingDays,
+      availableBalance,
+      annualObligationTarget,
+      obligationRemaining,
+    };
+  });
+}
+
+export function listLocalReservations(db: DatabaseSync): readonly ReservationAppointment[] {
+  const rows = db
+    .prepare(
+      `SELECT id, appointment_date, start_time, end_time, patient_name, staff_code, staff_name, treatment
+       FROM reservation_appointments
+       ORDER BY appointment_date ASC, start_time ASC`,
+    )
+    .all();
+  return rows.map(mapLocalReservationRow);
+}
+
+export function syncLocalReservations(
+  db: DatabaseSync,
+  input: z.infer<typeof syncReservationsSchema>,
+  now: IsoTimestamp,
+): number {
+  return withTransaction(db, () => {
+    const upsert = db.prepare(
+      `INSERT INTO reservation_appointments (
+        id, appointment_date, start_time, end_time, patient_name, staff_code, staff_name, treatment, source, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sync', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        appointment_date = excluded.appointment_date,
+        start_time = excluded.start_time,
+        end_time = excluded.end_time,
+        patient_name = excluded.patient_name,
+        staff_code = excluded.staff_code,
+        staff_name = excluded.staff_name,
+        treatment = excluded.treatment,
+        source = 'sync',
+        updated_at = excluded.updated_at`,
+    );
+    for (const apt of input.appointments) {
+      upsert.run(
+        apt.id,
+        apt.appointmentDate,
+        apt.startTime,
+        apt.endTime,
+        apt.patientName,
+        apt.staffCode,
+        apt.staffName,
+        apt.treatment,
+        now,
+      );
+    }
+    return input.appointments.length;
+  });
 }

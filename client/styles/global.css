@@ -902,6 +902,44 @@ dialog::backdrop {
   font-weight: 600;
 }
 
+.inline-warning {
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 0.9rem;
+}
+
+.inline-success {
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid #86efac;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.warning-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.warning-detail {
+  margin: 0.2rem 0 0;
+  font-weight: 400;
+  font-size: 0.85rem;
+}
+
+.warning-apt-list {
+  margin: 0.35rem 0 0;
+  padding-left: 1.25rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
 .inline-info {
   padding: 0.75rem 0.95rem;
   border-radius: var(--radius-sm);
