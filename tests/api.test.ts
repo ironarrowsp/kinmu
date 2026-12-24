@@ -1,0 +1,245 @@
+import type { AddressInfo } from 'node:net';
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createServerApp } from '../server/app.ts';
+import { createDatabase, seedDemoDataIfEmpty } from '../server/db.ts';
+import type {
+  AttendanceRecordWithMetrics,
+  AuditLogEntry,
+  BootstrapPayload,
+  IsoTimestamp,
+  MonthlyStaffSummary,
+  Staff,
+} from '../shared/domain/types.ts';
+
+let db: DatabaseSync;
+let baseUrl: string;
+let currentNow: IsoTimestamp;
+let closeServer: () => Promise<void>;
+
+async function startTestServer(): Promise<void> {
+  currentNow = '2026-12-24T00:00:00.000Z' as IsoTimestamp;
+  db = createDatabase(':memory:');
+  seedDemoDataIfEmpty(db, currentNow);
+  const server = createServerApp({ db, clock: () => currentNow });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${address.port}`;
+  closeServer = () =>
+    new Promise<void>((resolve, reject) => {
+      server.close((err) => {
+        db.close();
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+}
+
+describe('API integration', () => {
+  beforeEach(async () => {
+    await startTestServer();
+  });
+
+  afterEach(async () => {
+    await closeServer();
+  });
+
+  it('handles full punch lifecycle and rejects duplicate clock in', async () => {
+    const bootRes = await fetch(`${baseUrl}/api/bootstrap`);
+    expect(bootRes.status).toBe(200);
+    const boot = (await bootRes.json()) as BootstrapPayload;
+    expect(boot.settings.clinicName).toBe('さくら歯科クリニック');
+    expect(boot.staff).toHaveLength(6);
+
+    const punchInRes = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'clock_in' }),
+    });
+    expect(punchInRes.status).toBe(200);
+    const punchIn = (await punchInRes.json()) as AttendanceRecordWithMetrics;
+    expect(punchIn.record.status.kind).toBe('working');
+
+    const dupRes = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'clock_in' }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    currentNow = '2026-12-24T04:00:00.000Z' as IsoTimestamp;
+    const breakStart = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'break_start' }),
+    });
+    expect(breakStart.status).toBe(200);
+
+    currentNow = '2026-12-24T05:30:00.000Z' as IsoTimestamp;
+    const breakEnd = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'break_end' }),
+    });
+    expect(breakEnd.status).toBe(200);
+
+    currentNow = '2026-12-24T09:30:00.000Z' as IsoTimestamp;
+    const punchOutRes = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'clock_out' }),
+    });
+    expect(punchOutRes.status).toBe(200);
+    const punchOut = (await punchOutRes.json()) as AttendanceRecordWithMetrics;
+    expect(punchOut.metrics.workMinutes).toBe(480);
+    expect(punchOut.metrics.breakMinutes).toBe(90);
+    expect(punchOut.metrics.overtimeMinutes).toBe(0);
+  });
+
+  it('enforces staff PIN without leaking it in responses', async () => {
+    const createRes = await fetch(`${baseUrl}/api/staff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        staffCode: 'H099',
+        name: '木村 さくら',
+        role: 'hygienist',
+        employmentType: 'part_time',
+        scheduledStart: '09:00',
+        scheduledEnd: '13:00',
+        scheduledBreakMinutes: 0,
+        pin: '1234',
+        paidLeaveBalance: 5,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as { staff: Staff };
+    expect(createdBody.staff.hasPin).toBe(true);
+    expect('pin' in createdBody.staff).toBe(false);
+
+    const noPin = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: createdBody.staff.id, action: 'clock_in' }),
+    });
+    expect(noPin.status).toBe(401);
+
+    const wrongPin = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: createdBody.staff.id, action: 'clock_in', pin: '9999' }),
+    });
+    expect(wrongPin.status).toBe(401);
+
+    const validPin = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: createdBody.staff.id, action: 'clock_in', pin: '1234' }),
+    });
+    expect(validPin.status).toBe(200);
+  });
+
+  it('records audit logs on correction, updates summary, and exports BOM CSV', async () => {
+    const correctRes = await fetch(`${baseUrl}/api/attendance/correct`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'work',
+        staffId: 'staff-tanaka',
+        workDate: '2026-12-23',
+        clockInTime: '08:45',
+        clockOutTime: '18:30',
+        breaks: [{ startTime: '13:00', endTime: '14:30' }],
+        note: '退勤修正',
+        reason: '退勤打刻忘れのため修正',
+        actor: '院長',
+      }),
+    });
+    expect(correctRes.status).toBe(200);
+    const corrected = (await correctRes.json()) as AttendanceRecordWithMetrics;
+    expect(corrected.metrics.workMinutes).toBe(495);
+    expect(corrected.metrics.overtimeMinutes).toBe(15);
+
+    const auditRes = await fetch(`${baseUrl}/api/attendance/${corrected.record.id}/audit`);
+    expect(auditRes.status).toBe(200);
+    const auditBody = (await auditRes.json()) as { logs: AuditLogEntry[] };
+    expect(auditBody.logs).toHaveLength(1);
+    expect(auditBody.logs[0]?.reason).toBe('退勤打刻忘れのため修正');
+    expect(auditBody.logs[0]?.beforeStatus?.kind).toBe('working');
+    expect(auditBody.logs[0]?.afterStatus.kind).toBe('clocked_out');
+
+    const leaveRes = await fetch(`${baseUrl}/api/attendance/correct`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'leave',
+        staffId: 'staff-suzuki',
+        workDate: '2026-12-24',
+        leaveType: 'paid_leave',
+        note: '通院',
+        reason: '有給申請承認',
+        actor: '院長',
+      }),
+    });
+    expect(leaveRes.status).toBe(200);
+
+    const summaryRes = await fetch(`${baseUrl}/api/summary?month=2026-12`);
+    expect(summaryRes.status).toBe(200);
+    const summaryBody = (await summaryRes.json()) as { summaries: MonthlyStaffSummary[] };
+    const suzuki = summaryBody.summaries.find((item) => item.staff.id === 'staff-suzuki');
+    expect(suzuki?.paidLeaveDays).toBe(1);
+
+    const csvRes = await fetch(`${baseUrl}/api/export/csv?month=2026-12&type=summary`);
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers.get('content-type')).toContain('text/csv');
+    const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
+    expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
+    expect(csvText.charCodeAt(0)).toBe(0xfeff);
+    expect(csvText).toContain('佐藤 健一');
+    expect(csvText).toContain('スタッフ番号');
+  });
+
+  it('protects admin endpoints when admin PIN is enabled', async () => {
+    const setPinRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clinicName: 'さくら歯科クリニック',
+        morningStart: '09:00',
+        morningEnd: '13:00',
+        afternoonStart: '14:30',
+        afternoonEnd: '18:30',
+        dailyOvertimeThresholdMinutes: 480,
+        adminPinAction: { kind: 'set', pin: '2468' },
+      }),
+    });
+    expect(setPinRes.status).toBe(200);
+
+    const bootRes = await fetch(`${baseUrl}/api/bootstrap`);
+    const boot = (await bootRes.json()) as BootstrapPayload;
+    expect(boot.settings.adminPinEnabled).toBe(true);
+
+    const deniedRes = await fetch(`${baseUrl}/api/summary?month=2026-12`);
+    expect(deniedRes.status).toBe(401);
+
+    const verifyBad = await fetch(`${baseUrl}/api/admin/verify-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '0000' }),
+    });
+    expect(verifyBad.status).toBe(401);
+
+    const verifyOk = await fetch(`${baseUrl}/api/admin/verify-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '2468' }),
+    });
+    expect(verifyOk.status).toBe(200);
+
+    const allowedRes = await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+      headers: { 'X-Admin-Pin': '2468' },
+    });
+    expect(allowedRes.status).toBe(200);
+  });
+});
