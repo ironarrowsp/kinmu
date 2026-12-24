@@ -1,0 +1,244 @@
+import type {
+  AttendanceRecordWithMetrics,
+  AuditLogEntry,
+  BootstrapPayload,
+  ClinicSettings,
+  EmploymentType,
+  IsoDate,
+  LeaveType,
+  MonthlyStaffSummary,
+  PunchAction,
+  Staff,
+  StaffId,
+  StaffRole,
+  TimeHHMM,
+  YearMonth,
+} from '../shared/domain/types.ts';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+interface ErrorResponseBody {
+  readonly error?: {
+    readonly code?: string;
+    readonly message?: string;
+  };
+}
+
+function buildHeaders(adminPin: string | null, hasBody: boolean): HeadersInit {
+  const headers: Record<string, string> = {};
+  if (hasBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (adminPin) {
+    headers['X-Admin-Pin'] = adminPin;
+  }
+  return headers;
+}
+
+async function parseApiError(
+  response: Response,
+  fallbackCode: string,
+  fallbackMessage: string,
+): Promise<ApiError> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    return new ApiError(response.status, fallbackCode, fallbackMessage);
+  }
+  const data = (await response.json()) as ErrorResponseBody;
+  return new ApiError(
+    response.status,
+    data.error?.code ?? fallbackCode,
+    data.error?.message ?? fallbackMessage,
+  );
+}
+
+async function requestJson<T>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    adminPin?: string | null;
+  } = {},
+): Promise<T> {
+  const hasBody = options.body !== undefined;
+  const response = await fetch(path, {
+    method: options.method ?? 'GET',
+    headers: buildHeaders(options.adminPin ?? null, hasBody),
+    body: hasBody ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response, 'HTTP_ERROR', '通信エラーが発生しました。');
+  }
+
+  return (await response.json()) as T;
+}
+
+export function fetchBootstrap(): Promise<BootstrapPayload> {
+  return requestJson<BootstrapPayload>('/api/bootstrap');
+}
+
+export function verifyAdminPinRequest(pin: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/admin/verify-pin', {
+    method: 'POST',
+    body: { pin },
+  });
+}
+
+export function punchStaff(payload: {
+  staffId: StaffId;
+  action: PunchAction;
+  pin?: string;
+}): Promise<AttendanceRecordWithMetrics> {
+  return requestJson<AttendanceRecordWithMetrics>('/api/punch', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function fetchAttendance(
+  month: YearMonth,
+  staffId: string | undefined,
+  adminPin: string | null,
+): Promise<{ month: YearMonth; items: readonly AttendanceRecordWithMetrics[] }> {
+  const params = new URLSearchParams({ month });
+  if (staffId) params.set('staffId', staffId);
+  return requestJson(`/api/attendance?${params.toString()}`, { adminPin });
+}
+
+export type CorrectionPayload =
+  | {
+      mode: 'work';
+      staffId: StaffId;
+      workDate: IsoDate;
+      clockInTime: TimeHHMM;
+      clockOutTime: TimeHHMM | null;
+      breaks: readonly { startTime: TimeHHMM; endTime: TimeHHMM }[];
+      note: string;
+      reason: string;
+      actor: string;
+    }
+  | {
+      mode: 'leave';
+      staffId: StaffId;
+      workDate: IsoDate;
+      leaveType: LeaveType;
+      note: string;
+      reason: string;
+      actor: string;
+    };
+
+export function submitCorrection(
+  payload: CorrectionPayload,
+  adminPin: string | null,
+): Promise<AttendanceRecordWithMetrics> {
+  return requestJson<AttendanceRecordWithMetrics>('/api/attendance/correct', {
+    method: 'PUT',
+    body: payload,
+    adminPin,
+  });
+}
+
+export function fetchAuditLogs(
+  recordId: string,
+  adminPin: string | null,
+): Promise<{ logs: readonly AuditLogEntry[] }> {
+  return requestJson(`/api/attendance/${encodeURIComponent(recordId)}/audit`, { adminPin });
+}
+
+export function fetchSummary(
+  month: YearMonth,
+  adminPin: string | null,
+): Promise<{ month: YearMonth; summaries: readonly MonthlyStaffSummary[] }> {
+  return requestJson(`/api/summary?month=${encodeURIComponent(month)}`, { adminPin });
+}
+
+export async function downloadCsvExport(
+  month: YearMonth,
+  type: 'summary' | 'daily',
+  adminPin: string | null,
+): Promise<void> {
+  const response = await fetch(
+    `/api/export/csv?month=${encodeURIComponent(month)}&type=${type}`,
+    {
+      headers: buildHeaders(adminPin, false),
+    },
+  );
+  if (!response.ok) {
+    throw await parseApiError(response, 'CSV_ERROR', 'CSVダウンロードに失敗しました。');
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = `kinmu-${type}-${month}.csv`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+export function fetchAllStaff(adminPin: string | null): Promise<{ staff: readonly Staff[] }> {
+  return requestJson('/api/staff', { adminPin });
+}
+
+export interface CreateStaffInput {
+  staffCode: string;
+  name: string;
+  role: StaffRole;
+  employmentType: EmploymentType;
+  scheduledStart: TimeHHMM;
+  scheduledEnd: TimeHHMM;
+  scheduledBreakMinutes: number;
+  pin?: string | null;
+  paidLeaveBalance: number;
+}
+
+export function createStaffRequest(
+  input: CreateStaffInput,
+  adminPin: string | null,
+): Promise<{ staff: Staff }> {
+  return requestJson('/api/staff', { method: 'POST', body: input, adminPin });
+}
+
+export interface UpdateStaffInput extends Partial<CreateStaffInput> {
+  isActive?: boolean;
+}
+
+export function updateStaffRequest(
+  staffId: StaffId,
+  input: UpdateStaffInput,
+  adminPin: string | null,
+): Promise<{ staff: Staff }> {
+  return requestJson(`/api/staff/${encodeURIComponent(staffId)}`, {
+    method: 'PATCH',
+    body: input,
+    adminPin,
+  });
+}
+
+export interface UpdateSettingsInput {
+  clinicName: string;
+  morningStart: TimeHHMM;
+  morningEnd: TimeHHMM;
+  afternoonStart: TimeHHMM;
+  afternoonEnd: TimeHHMM;
+  dailyOvertimeThresholdMinutes: number;
+  adminPinAction: { kind: 'keep' } | { kind: 'set'; pin: string } | { kind: 'clear' };
+}
+
+export function updateSettingsRequest(
+  input: UpdateSettingsInput,
+  adminPin: string | null,
+): Promise<{ settings: ClinicSettings }> {
+  return requestJson('/api/settings', { method: 'PUT', body: input, adminPin });
+}
