@@ -24,7 +24,9 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
   const [remainingSec, setRemainingSec] = useState<number>(ttlSeconds);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [isPaused, setIsPaused] = useState<boolean>(() => document.hidden);
   const requestIdRef = useRef(0);
+  const expiresAtRef = useRef<number | null>(null);
 
   const loadQr = useCallback(async () => {
     const currentReqId = requestIdRef.current + 1;
@@ -43,12 +45,15 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
       });
       if (requestIdRef.current !== currentReqId) return;
       const durationMs = Math.max(1000, Date.parse(next.expiresAt) - Date.parse(next.issuedAt));
+      const nextExpiresAt = Date.now() + durationMs;
+      expiresAtRef.current = nextExpiresAt;
       setPayload(next);
-      setExpiresAtLocalMs(Date.now() + durationMs);
+      setExpiresAtLocalMs(nextExpiresAt);
       setImageUrl(dataUrl);
       setRemainingSec(Math.ceil(durationMs / 1000));
     } catch (error) {
       if (requestIdRef.current !== currentReqId) return;
+      expiresAtRef.current = null;
       setPayload(null);
       setExpiresAtLocalMs(null);
       setImageUrl('');
@@ -63,15 +68,36 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
   }, [baseUrl]);
 
   useEffect(() => {
-    void loadQr();
+    const handleVisibilityChange = (): void => {
+      const hidden = document.hidden;
+      setIsPaused(hidden);
+      if (hidden) return;
+      const exp = expiresAtRef.current;
+      if (!exp || exp - Date.now() < 5000) {
+        void loadQr();
+      } else {
+        setRemainingSec(Math.max(0, Math.ceil((exp - Date.now()) / 1000)));
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [loadQr]);
+
+  useEffect(() => {
+    if (!document.hidden) {
+      void loadQr();
+    }
     return () => {
       requestIdRef.current += 1;
     };
   }, [loadQr, ttlSeconds]);
 
   useEffect(() => {
-    if (!expiresAtLocalMs || refreshing) return;
+    if (!expiresAtLocalMs || refreshing || isPaused) return;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       const left = Math.max(0, Math.ceil((expiresAtLocalMs - Date.now()) / 1000));
       setRemainingSec(left);
       if (left <= 0) {
@@ -79,7 +105,7 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [expiresAtLocalMs, refreshing, loadQr]);
+  }, [expiresAtLocalMs, refreshing, isPaused, loadQr]);
 
   const effectiveOrigin = (payload?.baseUrl || baseUrl || window.location.origin).replace(
     /\/+$/,
@@ -109,7 +135,9 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
       <div className="qr-info">
         <div className="qr-header-row">
           <h2 className="qr-title">スマホ動的QR打刻</h2>
-          <span className="badge badge-working">残り {remainingSec}秒で自動更新</span>
+          <span className={`badge ${isPaused ? 'badge-leave' : 'badge-working'}`}>
+            {isPaused ? '自動更新を一時停止中' : `残り ${remainingSec}秒で自動更新`}
+          </span>
         </div>
         <p className="hint" style={{ margin: 0 }}>
           スタッフ個人のスマホ（iPhone / Android）のカメラで読み取ると、マスク着用のまま非接触で出勤・休憩・退勤を打刻できます。
