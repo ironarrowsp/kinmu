@@ -8,6 +8,7 @@ import {
   getJstWeekdayIndex,
   toJstDate,
 } from '../shared/domain/time.ts';
+import { generateQrSecret } from './qrToken.ts';
 import type {
   IsoDate,
   IsoTimestamp,
@@ -80,6 +81,10 @@ export function createDatabase(dbPath: string): DatabaseSync {
       reservation_api_url TEXT NOT NULL DEFAULT '',
       reservation_block_api_url TEXT NOT NULL DEFAULT '',
       reservation_api_token TEXT,
+      qr_punch_enabled INTEGER NOT NULL DEFAULT 1 CHECK (qr_punch_enabled IN (0, 1)),
+      qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 60,
+      qr_base_url TEXT NOT NULL DEFAULT '',
+      qr_secret TEXT NOT NULL DEFAULT '',
       approval_channel_mode TEXT NOT NULL DEFAULT 'mock' CHECK (approval_channel_mode IN ('none', 'mock', 'slack', 'line')),
       slack_webhook_url TEXT NOT NULL DEFAULT '',
       slack_signing_secret TEXT,
@@ -263,6 +268,22 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
       sql: 'ALTER TABLE clinic_settings ADD COLUMN reservation_api_token TEXT',
     },
     {
+      name: 'qr_punch_enabled',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN qr_punch_enabled INTEGER NOT NULL DEFAULT 1',
+    },
+    {
+      name: 'qr_token_ttl_seconds',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 60',
+    },
+    {
+      name: 'qr_base_url',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN qr_base_url TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'qr_secret',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN qr_secret TEXT NOT NULL DEFAULT ''`,
+    },
+    {
       name: 'approval_channel_mode',
       sql: `ALTER TABLE clinic_settings ADD COLUMN approval_channel_mode TEXT NOT NULL DEFAULT 'mock'`,
     },
@@ -293,6 +314,10 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
       db.exec(addition.sql);
     }
   }
+
+  db.prepare(`UPDATE clinic_settings SET qr_secret = ? WHERE qr_secret = ''`).run(
+    generateQrSecret(),
+  );
 }
 
 function getRecentWeekdays(today: IsoDate, count: number): readonly IsoDate[] {
@@ -316,9 +341,9 @@ export function seedDemoDataIfEmpty(db: DatabaseSync, now: IsoTimestamp): void {
     db.prepare(
       `INSERT INTO clinic_settings (
         id, clinic_name, morning_start, morning_end, afternoon_start, afternoon_end,
-        daily_overtime_threshold_minutes, admin_pin_hash, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-    ).run('さくら歯科クリニック', '09:00', '13:00', '14:30', '18:30', 480, now);
+        daily_overtime_threshold_minutes, admin_pin_hash, qr_secret, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    ).run('さくら歯科クリニック', '09:00', '13:00', '14:30', '18:30', 480, generateQrSecret(), now);
   }
 
   const staffCountRow = db.prepare('SELECT COUNT(*) AS count FROM staff').get();

@@ -7,6 +7,7 @@ import { initFormValidationAria } from './utils/formAria.ts';
 import { AttendanceView } from './views/AttendanceView.tsx';
 import { KioskView } from './views/KioskView.tsx';
 import { LeaveView } from './views/LeaveView.tsx';
+import { MobileQrPunchView } from './views/MobileQrPunchView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import { SummaryView } from './views/SummaryView.tsx';
 import { toJstYearMonth } from '../shared/domain/time.ts';
@@ -23,6 +24,14 @@ const NAV_ITEMS: readonly { key: TabKey; label: string; protected: boolean }[] =
 ];
 
 export function App() {
+  if (window.location.pathname === '/qr') {
+    return <MobileQrPunchView />;
+  }
+
+  return <ClinicDashboardApp />;
+}
+
+function ClinicDashboardApp() {
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);

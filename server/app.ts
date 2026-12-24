@@ -15,6 +15,7 @@ import {
   isoDateSchema,
   leaveRequestIdSchema,
   punchRequestSchema,
+  qrPunchRequestSchema,
   staffIdSchema,
   syncReservationsSchema,
   updateSettingsSchema,
@@ -39,6 +40,7 @@ import {
   getSettings,
   getSettingsWithSecrets,
   grantPaidLeave,
+  issueCurrentQr,
   listAttendanceByMonth,
   listAuditLogs,
   listLeaveCalendar,
@@ -50,6 +52,7 @@ import {
   listStaff,
   precheckLeaveRequest,
   punchAttendance,
+  punchWithQr,
   requireAdminAccess,
   resendLeaveNotification,
   retryReservationBlockSync,
@@ -57,6 +60,7 @@ import {
   updateSettings,
   updateStaff,
   verifyAdminPin,
+  verifyQrSession,
 } from './repository.ts';
 import {
   replyLineMessage,
@@ -244,6 +248,39 @@ export function createServerApp(options: ServerAppOptions): Server {
       if (method === 'POST' && pathname === '/api/punch') {
         const body = punchRequestSchema.parse(await readJsonBody(req));
         const result = punchAttendance(db, body, now);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/qr/current') {
+        const envPort = Number(process.env.PORT ?? 3001);
+        let fallbackPort = Number.isInteger(envPort) && envPort > 0 ? envPort : 3001;
+        if (req.headers.host) {
+          try {
+            const hostPort = Number(new URL(`http://${req.headers.host}`).port);
+            if (Number.isInteger(hostPort) && hostPort > 0) fallbackPort = hostPort;
+          } catch {
+            fallbackPort = Number.isInteger(envPort) && envPort > 0 ? envPort : 3001;
+          }
+        }
+        sendJson(res, 200, issueCurrentQr(db, now, fallbackPort));
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/qr/session') {
+        const rawToken = url.searchParams.get('token') ?? '';
+        const token = z
+          .string()
+          .min(1, 'QRトークンが指定されていません。')
+          .max(300, 'QRトークンが長すぎます。')
+          .parse(rawToken);
+        sendJson(res, 200, verifyQrSession(db, token, now));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/qr/punch') {
+        const body = qrPunchRequestSchema.parse(await readJsonBody(req));
+        const result = punchWithQr(db, body, now);
         sendJson(res, 200, result);
         return;
       }

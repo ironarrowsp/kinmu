@@ -5,6 +5,7 @@ import {
   verifyLineSignature,
   verifySlackSignature,
 } from '../server/notificationAdapter.ts';
+import { generateQrSecret, issueQrToken, verifyQrToken } from '../server/qrToken.ts';
 import { aggregateMonthlySummary, calculateDayMetrics } from '../shared/domain/calculation.ts';
 import { buildDailyDetailCsv, buildMonthlySummaryCsv } from '../shared/domain/csv.ts';
 import { evaluateLeaveRequest } from '../shared/domain/leaveWarnings.ts';
@@ -38,6 +39,9 @@ const baseSettings: ClinicSettings = {
   reservationApiUrl: '',
   reservationBlockApiUrl: '',
   reservationApiHasToken: false,
+  qrPunchEnabled: true,
+  qrTokenTtlSeconds: 60,
+  qrBaseUrl: '',
   approvalChannelMode: 'mock',
   slackWebhookUrl: '',
   slackHasSigningSecret: false,
@@ -530,5 +534,37 @@ describe('notification signatures', () => {
         rawBody: '{"events":[1]}',
       }),
     ).toBe(false);
+  });
+});
+
+describe('qrToken', () => {
+  it('issues and verifies signed QR tokens with grace period and expiry rejection', () => {
+    const secret = generateQrSecret();
+    const baseMs = Date.parse('2026-12-24T01:00:00.000Z');
+    const issued = issueQrToken({ secret, nowMs: baseMs, ttlSeconds: 60 });
+
+    expect(
+      verifyQrToken({ secret, token: issued.token, nowMs: baseMs + 30_000 }).ok,
+    ).toBe(true);
+
+    expect(
+      verifyQrToken({ secret, token: issued.token, nowMs: baseMs + 70_000 }).ok,
+    ).toBe(true);
+
+    const expired = verifyQrToken({
+      secret,
+      token: issued.token,
+      nowMs: baseMs + 90_000,
+    });
+    expect(expired.ok).toBe(false);
+    if (!expired.ok) expect(expired.code).toBe('QR_EXPIRED');
+
+    const tampered = verifyQrToken({
+      secret,
+      token: `${issued.token}x`,
+      nowMs: baseMs + 5_000,
+    });
+    expect(tampered.ok).toBe(false);
+    if (!tampered.ok) expect(tampered.code).toBe('QR_INVALID');
   });
 });

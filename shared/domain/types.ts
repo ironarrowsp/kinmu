@@ -338,6 +338,9 @@ export interface ClinicSettings {
   readonly reservationApiUrl: string;
   readonly reservationBlockApiUrl: string;
   readonly reservationApiHasToken: boolean;
+  readonly qrPunchEnabled: boolean;
+  readonly qrTokenTtlSeconds: number;
+  readonly qrBaseUrl: string;
   readonly approvalChannelMode: ApprovalChannelMode;
   readonly slackWebhookUrl: string;
   readonly slackHasSigningSecret: boolean;
@@ -399,5 +402,23 @@ export interface BootstrapPayload {
   readonly staff: readonly Staff[];
   readonly today: IsoDate;
   readonly now: IsoTimestamp;
+  readonly todayRecords: readonly AttendanceRecordWithMetrics[];
+}
+
+export interface QrCurrentPayload {
+  readonly enabled: true;
+  readonly token: string;
+  readonly issuedAt: IsoTimestamp;
+  readonly expiresAt: IsoTimestamp;
+  readonly ttlSeconds: number;
+  readonly baseUrl: string;
+  readonly suggestedLanUrl: string | null;
+}
+
+export interface QrSessionPayload {
+  readonly clinicName: string;
+  readonly today: IsoDate;
+  readonly expiresAt: IsoTimestamp;
+  readonly staff: readonly Staff[];
   readonly todayRecords: readonly AttendanceRecordWithMetrics[];
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, punchStaff } from '../api.ts';
 import { ModalDialog } from '../components/ModalDialog.tsx';
 import { PinPad } from '../components/PinPad.tsx';
+import { QrPunchCard } from '../components/QrPunchCard.tsx';
 import { getAvailableActions } from '../../shared/domain/stateMachine.ts';
 import { toJstHHMM } from '../../shared/domain/time.ts';
 import {
@@ -188,6 +189,10 @@ export function KioskView({
           </div>
         </div>
       </div>
+
+      {settings.qrPunchEnabled ? (
+        <QrPunchCard ttlSeconds={settings.qrTokenTtlSeconds} baseUrl={settings.qrBaseUrl} />
+      ) : null}
 
       <div className="toolbar">
         <div className="filter-chips" role="group" aria-label="職種で絞り込み">

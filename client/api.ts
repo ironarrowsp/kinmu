@@ -15,6 +15,8 @@ import type {
   MonthlyStaffSummary,
   PaidLeaveLedgerEntry,
   PunchAction,
+  QrCurrentPayload,
+  QrSessionPayload,
   ReservationAppointment,
   ReservationMode,
   ReservationStaffBlock,
@@ -251,6 +253,9 @@ export interface UpdateSettingsInput {
   reservationApiUrl: string;
   reservationBlockApiUrl: string;
   reservationApiTokenAction: { kind: 'keep' } | { kind: 'set'; token: string } | { kind: 'clear' };
+  qrPunchEnabled: boolean;
+  qrTokenTtlSeconds: number;
+  qrBaseUrl: string;
   approvalChannelMode: ApprovalChannelMode;
   slackWebhookUrl: string;
   slackSigningSecretAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
@@ -422,5 +427,25 @@ export function resyncReservationBlockApi(
   return requestJson(`/api/integrations/reservations/blocks/${encodeURIComponent(blockId)}/resync`, {
     method: 'POST',
     adminPin,
+  });
+}
+
+export function fetchCurrentQr(): Promise<QrCurrentPayload> {
+  return requestJson('/api/qr/current');
+}
+
+export function fetchQrSession(token: string): Promise<QrSessionPayload> {
+  return requestJson(`/api/qr/session?token=${encodeURIComponent(token)}`);
+}
+
+export function punchWithQrApi(payload: {
+  token: string;
+  staffId: StaffId;
+  action: PunchAction;
+  pin?: string;
+}): Promise<AttendanceRecordWithMetrics> {
+  return requestJson('/api/qr/punch', {
+    method: 'POST',
+    body: payload,
   });
 }

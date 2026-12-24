@@ -27,6 +27,7 @@ import {
   type decideLeaveRequestSchema,
   type grantPaidLeaveSchema,
   type punchRequestSchema,
+  type qrPunchRequestSchema,
   type syncReservationsSchema,
   type updateSettingsSchema,
   type updateStaffSchema,
@@ -59,6 +60,8 @@ import {
   type LeaveType,
   type MonthlyStaffSummary,
   type PaidLeaveLedgerEntry,
+  type QrCurrentPayload,
+  type QrSessionPayload,
   type ReservationAppointment,
   type ReservationBlockSyncStatus,
   type ReservationStaffBlock,
@@ -74,6 +77,11 @@ import {
   type NotificationSecrets,
 } from './notificationAdapter.ts';
 import {
+  detectLanOrigin,
+  issueQrToken,
+  verifyQrToken,
+} from './qrToken.ts';
+import {
   fetchStaffAppointmentsForDate,
   mapLocalReservationRow,
   pushStaffBlockToReservationApp,
@@ -82,6 +90,7 @@ import {
 export type DomainErrorCode =
   | 'VALIDATION_ERROR'
   | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT';
 
@@ -111,6 +120,10 @@ const settingsRowSchema = z.object({
   reservation_api_url: z.string(),
   reservation_block_api_url: z.string(),
   reservation_api_token: z.string().nullable(),
+  qr_punch_enabled: z.number(),
+  qr_token_ttl_seconds: z.number(),
+  qr_base_url: z.string(),
+  qr_secret: z.string(),
   approval_channel_mode: z.enum(APPROVAL_CHANNEL_MODES),
   slack_webhook_url: z.string(),
   slack_signing_secret: z.string().nullable(),
@@ -265,6 +278,7 @@ function getSettingsInternal(db: DatabaseSync): {
   settings: ClinicSettings;
   adminPinHash: string | null;
   reservationApiToken: string | null;
+  qrSecret: string;
   notificationSecrets: NotificationSecrets;
 } {
   const row = db.prepare('SELECT * FROM clinic_settings WHERE id = 1').get();
@@ -290,6 +304,9 @@ function getSettingsInternal(db: DatabaseSync): {
       reservationApiUrl: parsed.reservation_api_url,
       reservationBlockApiUrl: parsed.reservation_block_api_url,
       reservationApiHasToken: parsed.reservation_api_token !== null,
+      qrPunchEnabled: parsed.qr_punch_enabled === 1,
+      qrTokenTtlSeconds: parsed.qr_token_ttl_seconds,
+      qrBaseUrl: parsed.qr_base_url,
       approvalChannelMode: parsed.approval_channel_mode,
       slackWebhookUrl: parsed.slack_webhook_url,
       slackHasSigningSecret: parsed.slack_signing_secret !== null,
@@ -300,6 +317,7 @@ function getSettingsInternal(db: DatabaseSync): {
     },
     adminPinHash: parsed.admin_pin_hash,
     reservationApiToken: parsed.reservation_api_token,
+    qrSecret: parsed.qr_secret,
     notificationSecrets: {
       slackSigningSecret: parsed.slack_signing_secret,
       lineChannelAccessToken: parsed.line_channel_access_token,
@@ -398,6 +416,10 @@ export function updateSettings(
     if (input.approvalChannelMode === 'slack') {
       assertHttpUrlIfPresent(input.slackWebhookUrl, 'Slack Incoming Webhook URL');
     }
+    assertHttpUrlIfPresent(input.qrBaseUrl, 'QRコード接続用ベースURL');
+    const normalizedQrBaseUrl = input.qrBaseUrl
+      ? new URL(input.qrBaseUrl).origin
+      : '';
 
     const nextSlackSecret = applySecretAction(
       current.notificationSecrets.slackSigningSecret,
@@ -428,6 +450,9 @@ export function updateSettings(
            reservation_api_url = ?,
            reservation_block_api_url = ?,
            reservation_api_token = ?,
+           qr_punch_enabled = ?,
+           qr_token_ttl_seconds = ?,
+           qr_base_url = ?,
            approval_channel_mode = ?,
            slack_webhook_url = ?,
            slack_signing_secret = ?,
@@ -451,6 +476,9 @@ export function updateSettings(
       input.reservationApiUrl,
       input.reservationBlockApiUrl,
       nextApiToken,
+      input.qrPunchEnabled ? 1 : 0,
+      input.qrTokenTtlSeconds,
+      normalizedQrBaseUrl,
       input.approvalChannelMode,
       input.slackWebhookUrl,
       nextSlackSecret,
@@ -702,6 +730,94 @@ export function punchAttendance(
       metrics: calculateDayMetrics(updatedRecord, settings, workDate, now),
     };
   });
+}
+
+function assertQrEnabledAndVerify(
+  db: DatabaseSync,
+  token: string,
+  now: IsoTimestamp,
+): { settings: ClinicSettings; expiresAt: IsoTimestamp } {
+  const { settings, qrSecret } = getSettingsInternal(db);
+  if (!settings.qrPunchEnabled) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      '現在、動的QRコード打刻は管理者設定によりオフになっています。',
+    );
+  }
+  const verified = verifyQrToken({
+    secret: qrSecret,
+    token,
+    nowMs: Date.parse(now),
+  });
+  if (!verified.ok) {
+    throw new DomainError('UNAUTHORIZED', 401, verified.message);
+  }
+  return { settings, expiresAt: verified.expiresAt };
+}
+
+export function issueCurrentQr(
+  db: DatabaseSync,
+  now: IsoTimestamp,
+  fallbackPort: number,
+): QrCurrentPayload {
+  const { settings, qrSecret } = getSettingsInternal(db);
+  if (!settings.qrPunchEnabled) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      '現在、動的QRコード打刻は管理者設定によりオフになっています。',
+    );
+  }
+  const issued = issueQrToken({
+    secret: qrSecret,
+    nowMs: Date.parse(now),
+    ttlSeconds: settings.qrTokenTtlSeconds,
+  });
+  return {
+    enabled: true,
+    token: issued.token,
+    issuedAt: issued.issuedAt,
+    expiresAt: issued.expiresAt,
+    ttlSeconds: settings.qrTokenTtlSeconds,
+    baseUrl: settings.qrBaseUrl,
+    suggestedLanUrl: detectLanOrigin(fallbackPort),
+  };
+}
+
+export function verifyQrSession(
+  db: DatabaseSync,
+  token: string,
+  now: IsoTimestamp,
+): QrSessionPayload {
+  const { settings, expiresAt } = assertQrEnabledAndVerify(db, token, now);
+  const today = toJstDate(now);
+  const staff = listStaff(db, { activeOnly: true });
+  const todayRecords = getRecordsForDate(db, today, settings, today, now);
+  return {
+    clinicName: settings.clinicName,
+    today,
+    expiresAt,
+    staff,
+    todayRecords,
+  };
+}
+
+export function punchWithQr(
+  db: DatabaseSync,
+  input: z.infer<typeof qrPunchRequestSchema>,
+  now: IsoTimestamp,
+): AttendanceRecordWithMetrics {
+  assertQrEnabledAndVerify(db, input.token, now);
+  return punchAttendance(
+    db,
+    {
+      staffId: input.staffId,
+      action: input.action,
+      pin: input.pin,
+    },
+    now,
+  );
 }
 
 function buildCorrectedWorkStatus(

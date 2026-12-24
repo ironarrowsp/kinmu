@@ -99,6 +99,9 @@ export function SettingsView({
   const [reservationBlockApiUrl, setReservationBlockApiUrl] = useState(
     settings.reservationBlockApiUrl,
   );
+  const [qrPunchEnabled, setQrPunchEnabled] = useState(settings.qrPunchEnabled);
+  const [qrTokenTtlSeconds, setQrTokenTtlSeconds] = useState(String(settings.qrTokenTtlSeconds));
+  const [qrBaseUrl, setQrBaseUrl] = useState(settings.qrBaseUrl);
   const [reservationBlocks, setReservationBlocks] = useState<readonly ReservationStaffBlock[]>([]);
   const [reservationTokenMode, setReservationTokenMode] = useState<'keep' | 'set' | 'clear'>(
     'keep',
@@ -151,6 +154,9 @@ export function SettingsView({
     setReservationMode(settings.reservationMode);
     setReservationApiUrl(settings.reservationApiUrl);
     setReservationBlockApiUrl(settings.reservationBlockApiUrl);
+    setQrPunchEnabled(settings.qrPunchEnabled);
+    setQrTokenTtlSeconds(String(settings.qrTokenTtlSeconds));
+    setQrBaseUrl(settings.qrBaseUrl);
     setApprovalChannelMode(settings.approvalChannelMode);
     setSlackWebhookUrl(settings.slackWebhookUrl);
     setLineTargetId(settings.lineTargetId);
@@ -350,6 +356,9 @@ export function SettingsView({
           reservationApiUrl,
           reservationBlockApiUrl,
           reservationApiTokenAction,
+          qrPunchEnabled,
+          qrTokenTtlSeconds: qrPunchEnabled ? Number(qrTokenTtlSeconds) : settings.qrTokenTtlSeconds,
+          qrBaseUrl: qrPunchEnabled ? qrBaseUrl : settings.qrBaseUrl,
           approvalChannelMode,
           slackWebhookUrl,
           slackSigningSecretAction: toSecretAction(slackSecretMode, newSlackSecret),
@@ -938,6 +947,47 @@ export function SettingsView({
               {notifTestResult.message}
             </div>
           ) : null}
+
+          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
+            <div style={{ width: '100%' }}>
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={qrPunchEnabled}
+                  onChange={(event) => setQrPunchEnabled(event.target.checked)}
+                />
+                動的QRコード打刻を有効にする（個人スマホのカメラで読み取り打刻）
+              </label>
+            </div>
+            {qrPunchEnabled ? (
+              <>
+                <div className="field" style={{ minWidth: '180px' }}>
+                  <label htmlFor="set-qr-ttl">QRコード更新間隔（秒）</label>
+                  <span className="hint">15〜300秒（標準60秒）</span>
+                  <input
+                    id="set-qr-ttl"
+                    type="number"
+                    required
+                    min={15}
+                    max={300}
+                    value={qrTokenTtlSeconds}
+                    onChange={(event) => setQrTokenTtlSeconds(event.target.value)}
+                  />
+                </div>
+                <div className="field" style={{ flex: 2, minWidth: '240px' }}>
+                  <label htmlFor="set-qr-base">スマホ接続用ベースURL（任意）</label>
+                  <span className="hint">例: http://192.168.1.50:3001（空欄時はアクセス元URL）</span>
+                  <input
+                    id="set-qr-base"
+                    type="url"
+                    value={qrBaseUrl}
+                    onChange={(event) => setQrBaseUrl(event.target.value)}
+                    placeholder="http://192.168.1.50:3001"
+                  />
+                </div>
+              </>
+            ) : null}
+          </div>
 
           <div className="status-box" style={{ marginBottom: '1rem' }}>
             <div className="field" style={{ flex: 1, minWidth: '220px' }}>

@@ -1300,3 +1300,94 @@ dialog::backdrop {
   font-size: 0.68rem;
   opacity: 0.9;
 }
+
+.qr-panel {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.qr-image-box {
+  flex-shrink: 0;
+  padding: 0.45rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: #ffffff;
+}
+
+.qr-image {
+  display: block;
+  width: 152px;
+  height: 152px;
+}
+
+.qr-placeholder {
+  width: 152px;
+  height: 152px;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.qr-info {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.qr-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.qr-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.qr-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.qr-progress-bar {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.5s linear;
+}
+
+.mobile-punch-shell {
+  min-height: 100dvh;
+  padding: 1rem;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+.mobile-punch-card {
+  width: min(440px, 100%);
+  padding: 1.5rem;
+}
+
+.mobile-staff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}

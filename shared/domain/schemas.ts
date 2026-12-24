@@ -127,6 +127,13 @@ export const punchRequestSchema = z.object({
   pin: pinSchema.optional(),
 });
 
+export const qrPunchRequestSchema = z.object({
+  token: z.string().min(1, 'QRコードを読み直してください').max(300),
+  staffId: staffIdSchema,
+  action: z.enum(PUNCH_ACTIONS),
+  pin: pinSchema.optional(),
+});
+
 export const verifyAdminPinSchema = z.object({
   pin: z.string().min(1).max(16),
 });
@@ -312,6 +319,9 @@ export const updateSettingsSchema = z.object({
       z.object({ kind: z.literal('clear') }),
     ])
     .default({ kind: 'keep' }),
+  qrPunchEnabled: z.boolean().default(true),
+  qrTokenTtlSeconds: z.number().int().min(15).max(300).default(60),
+  qrBaseUrl: z.string().trim().max(500).default(''),
   approvalChannelMode: z.enum(APPROVAL_CHANNEL_MODES).default('mock'),
   slackWebhookUrl: z.string().trim().max(500).default(''),
   slackSigningSecretAction: secretActionSchema.default({ kind: 'keep' }),

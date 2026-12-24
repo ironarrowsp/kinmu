@@ -18,6 +18,8 @@ import type {
   LeaveRequestWithContext,
   MonthlyStaffSummary,
   PaidLeaveLedgerEntry,
+  QrCurrentPayload,
+  QrSessionPayload,
   Staff,
 } from '../shared/domain/types.ts';
 
@@ -494,9 +496,11 @@ describe('API integration', () => {
         expect(row?.min_staff_per_day).toBe(4);
         expect(row?.reservation_mode).toBe('mock');
         const notifRow = migrated
-          .prepare('SELECT approval_channel_mode FROM clinic_settings WHERE id = 1')
+          .prepare('SELECT approval_channel_mode, qr_punch_enabled, qr_token_ttl_seconds FROM clinic_settings WHERE id = 1')
           .get();
         expect(notifRow?.approval_channel_mode).toBe('mock');
+        expect(notifRow?.qr_punch_enabled).toBe(1);
+        expect(notifRow?.qr_token_ttl_seconds).toBe(60);
       } finally {
         migrated.close();
       }
@@ -793,5 +797,84 @@ describe('API integration', () => {
     } finally {
       await new Promise<void>((resolve) => mockBlockApi.close(() => resolve()));
     }
+  });
+
+  it('supports dynamic QR punching and blocks QR APIs when disabled in settings', async () => {
+    const qrRes = await fetch(`${baseUrl}/api/qr/current`);
+    expect(qrRes.status).toBe(200);
+    const qr = (await qrRes.json()) as QrCurrentPayload;
+    expect(qr.enabled).toBe(true);
+    expect(qr.ttlSeconds).toBe(60);
+
+    const sessionRes = await fetch(
+      `${baseUrl}/api/qr/session?token=${encodeURIComponent(qr.token)}`,
+    );
+    expect(sessionRes.status).toBe(200);
+    const session = (await sessionRes.json()) as QrSessionPayload;
+    expect(session.staff).toHaveLength(6);
+
+    const tamperedRes = await fetch(`${baseUrl}/api/qr/session?token=bad.token.here.sig`);
+    expect(tamperedRes.status).toBe(401);
+
+    const punchRes = await fetch(`${baseUrl}/api/qr/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: qr.token,
+        staffId: 'staff-takahashi',
+        action: 'clock_in',
+      }),
+    });
+    expect(punchRes.status).toBe(200);
+    const punched = (await punchRes.json()) as AttendanceRecordWithMetrics;
+    expect(punched.record.status.kind).toBe('working');
+
+    currentNow = '2026-12-24T00:05:00.000Z' as IsoTimestamp;
+    const expiredRes = await fetch(`${baseUrl}/api/qr/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: qr.token,
+        staffId: 'staff-takahashi',
+        action: 'break_start',
+      }),
+    });
+    expect(expiredRes.status).toBe(401);
+
+    const disableRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clinicName: 'さくら歯科クリニック',
+        morningStart: '09:00',
+        morningEnd: '13:00',
+        afternoonStart: '14:30',
+        afternoonEnd: '18:30',
+        dailyOvertimeThresholdMinutes: 480,
+        qrPunchEnabled: false,
+        qrTokenTtlSeconds: 45,
+        qrBaseUrl: '',
+        adminPinAction: { kind: 'keep' },
+      }),
+    });
+    expect(disableRes.status).toBe(200);
+
+    expect((await fetch(`${baseUrl}/api/qr/current`)).status).toBe(403);
+    expect(
+      (await fetch(`${baseUrl}/api/qr/session?token=${encodeURIComponent(qr.token)}`)).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/qr/punch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: qr.token,
+            staffId: 'staff-takahashi',
+            action: 'break_start',
+          }),
+        })
+      ).status,
+    ).toBe(403);
   });
 });
