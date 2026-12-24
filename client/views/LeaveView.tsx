@@ -5,19 +5,22 @@ import {
   checkLeaveRequest,
   createLeaveRequestApi,
   decideLeaveRequestApi,
+  fetchLeaveCalendar,
   fetchLeaveRequests,
   fetchPaidLeaveLedger,
   fetchPaidLeaveOverview,
   grantPaidLeaveApi,
   resendLeaveNotificationApi,
+  resyncReservationBlockApi,
 } from '../api.ts';
+import { LeaveCalendar } from '../components/LeaveCalendar.tsx';
 import {
   LeaveWarningPanel,
   isBlockingWarning,
 } from '../components/LeaveWarningPanel.tsx';
 import { ModalDialog } from '../components/ModalDialog.tsx';
 import { PinPad } from '../components/PinPad.tsx';
-import { addCalendarDays, formatDateShortJa } from '../../shared/domain/time.ts';
+import { addCalendarDays, formatDateShortJa, toJstYearMonth } from '../../shared/domain/time.ts';
 import {
   LEAVE_REQUEST_STATUS_LABELS,
   LEAVE_TYPES,
@@ -26,6 +29,7 @@ import {
   STAFF_ROLE_LABELS,
   type ClinicSettings,
   type IsoDate,
+  type LeaveCalendarEntry,
   type LeavePrecheckResult,
   type LeaveRequestWithContext,
   type LeaveType,
@@ -33,6 +37,7 @@ import {
   type Staff,
   type StaffId,
   type StaffPaidLeaveOverview,
+  type YearMonth,
 } from '../../shared/domain/types.ts';
 
 interface LeaveViewProps {
@@ -46,6 +51,7 @@ interface LeaveViewProps {
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
 }
 
+type SubView = 'calendar' | 'admin';
 type StatusFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 function formatDateTimeJa(iso: string): string {
@@ -87,22 +93,27 @@ export function LeaveView({
   const currentYear = today.slice(0, 4);
   const earliestPaidDate = addCalendarDays(today, settings.paidLeaveNoticeDays);
 
+  const [subView, setSubView] = useState<SubView>('calendar');
+  const [calendarMonth, setCalendarMonth] = useState<YearMonth>(() => toJstYearMonth(today));
+  const [calendarEntries, setCalendarEntries] = useState<readonly LeaveCalendarEntry[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(true);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [requests, setRequests] = useState<readonly LeaveRequestWithContext[]>([]);
   const [overview, setOverview] = useState<readonly StaffPaidLeaveOverview[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [precheckError, setPrecheckError] = useState<string | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
 
   const [applyOpen, setApplyOpen] = useState(false);
   const [applyStaffId, setApplyStaffId] = useState<string>('');
   const [applyDate, setApplyDate] = useState<string>(addCalendarDays(today, 32));
   const [applyLeaveType, setApplyLeaveType] = useState<LeaveType>('paid_leave');
-  const [applyReason, setApplyReason] = useState('');
   const [applyPin, setApplyPin] = useState('');
   const [warningConfirmed, setWarningConfirmed] = useState(false);
   const [precheck, setPrecheck] = useState<LeavePrecheckResult | null>(null);
   const [checking, setChecking] = useState(false);
+  const [precheckError, setPrecheckError] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -127,26 +138,57 @@ export function LeaveView({
   const [notifItem, setNotifItem] = useState<LeaveRequestWithContext | null>(null);
   const [resendingNotif, setResendingNotif] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
+  const loadCalendar = useCallback(async () => {
+    setCalendarLoading(true);
+    setCalendarError(null);
     try {
-      const [reqData, ovData] = await Promise.all([
-        fetchLeaveRequests('all'),
-        fetchPaidLeaveOverview(currentYear),
-      ]);
-      setRequests(reqData.items);
-      setOverview(ovData.items);
+      const data = await fetchLeaveCalendar(calendarMonth);
+      setCalendarEntries(data.entries);
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '有給データの取得に失敗しました。');
+      setCalendarError(
+        error instanceof Error ? error.message : '休暇カレンダーの取得に失敗しました。',
+      );
     } finally {
-      setLoading(false);
+      setCalendarLoading(false);
     }
-  }, [currentYear]);
+  }, [calendarMonth]);
+
+  const loadAdminData = useCallback(
+    async (pinOverride?: string | null) => {
+      const pinToUse = pinOverride !== undefined ? pinOverride : adminPin;
+      if (settings.adminPinEnabled && !pinToUse) return;
+      setAdminLoading(true);
+      setAdminError(null);
+      try {
+        const [reqData, ovData] = await Promise.all([
+          fetchLeaveRequests('all', pinToUse),
+          fetchPaidLeaveOverview(currentYear, pinToUse),
+        ]);
+        setRequests(reqData.items);
+        setOverview(ovData.items);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setSubView('calendar');
+          onUnauthorized();
+          return;
+        }
+        setAdminError(error instanceof Error ? error.message : '有給データの取得に失敗しました。');
+      } finally {
+        setAdminLoading(false);
+      }
+    },
+    [adminPin, settings.adminPinEnabled, currentYear, onUnauthorized],
+  );
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadCalendar();
+  }, [loadCalendar]);
+
+  useEffect(() => {
+    if (subView === 'admin') {
+      void loadAdminData();
+    }
+  }, [subView, loadAdminData]);
 
   useEffect(() => {
     if (!applyOpen || !applyStaffId || !applyDate) return;
@@ -195,16 +237,25 @@ export function LeaveView({
     action(adminPin);
   };
 
-  const openApplyModal = (presetStaff?: Staff): void => {
-    const initialStaff = presetStaff ?? staff[0];
+  const handleOpenAdminView = (): void => {
+    ensureAdmin((pin) => {
+      setSubView('admin');
+      void loadAdminData(pin);
+    });
+  };
+
+  const openApplyModal = (preset?: { staff?: Staff; date?: IsoDate }): void => {
+    const initialStaff = preset?.staff ?? staff[0];
     setApplyStaffId(initialStaff?.id ?? '');
-    setApplyDate(addCalendarDays(today, Math.max(settings.paidLeaveNoticeDays + 2, 32)));
+    setApplyDate(
+      preset?.date ?? addCalendarDays(today, Math.max(settings.paidLeaveNoticeDays + 2, 32)),
+    );
     setApplyLeaveType('paid_leave');
-    setApplyReason('');
     setApplyPin('');
     setApplyError(null);
     setWarningConfirmed(false);
     setPrecheck(null);
+    setPrecheckError(null);
     setApplyOpen(true);
   };
 
@@ -227,12 +278,17 @@ export function LeaveView({
         staffId: applyStaffId as StaffId,
         targetDate: applyDate as IsoDate,
         leaveType: applyLeaveType,
-        reason: applyReason,
         pin: applyStaff?.hasPin ? applyPin : undefined,
       });
       setApplyOpen(false);
-      await Promise.all([loadData(), onDataChanged()]);
-      onNotify('休暇申請を送信しました。管理者の承認をお待ちください。', 'success');
+      if (subView === 'admin') {
+        await loadAdminData();
+      }
+      await onDataChanged();
+      onNotify(
+        '休暇申請を管理者へ送信しました。承認されるとカレンダーと予約管理に反映されます。',
+        'success',
+      );
     } catch (error) {
       setApplyError(error instanceof Error ? error.message : '申請の送信に失敗しました。');
     } finally {
@@ -247,7 +303,7 @@ export function LeaveView({
     setDeciding(true);
     setDecisionError(null);
     try {
-      await decideLeaveRequestApi(
+      const updated = await decideLeaveRequestApi(
         decidingItem.request.id,
         {
           decision: decisionMode,
@@ -257,16 +313,20 @@ export function LeaveView({
         adminPin,
       );
       setDecidingItem(null);
-      await Promise.all([loadData(), onDataChanged()]);
-      onNotify(
-        decisionMode === 'approve'
-          ? '休暇申請を承認し、勤怠表と有給残日数へ反映しました。'
-          : '休暇申請を却下しました。',
-        'success',
-      );
+      await Promise.all([loadAdminData(), loadCalendar(), onDataChanged()]);
+      if (decisionMode === 'approve') {
+        const blockMsg =
+          updated.reservationBlock?.syncStatus === 'failed'
+            ? '（予約ブロック外部同期に失敗しました。一覧から再送できます）'
+            : '・予約不可を反映しました。';
+        onNotify(`休暇申請を承認し、カレンダー・勤怠表${blockMsg}`, 'success');
+      } else {
+        onNotify('休暇申請を却下しました。', 'success');
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setDecidingItem(null);
+        setSubView('calendar');
         onUnauthorized();
         return;
       }
@@ -277,29 +337,47 @@ export function LeaveView({
   };
 
   const handleCancel = (item: LeaveRequestWithContext): void => {
-    const run = async (pin: string | null): Promise<void> => {
+    ensureAdmin(async (pin) => {
       try {
         await cancelLeaveRequestApi(item.request.id, undefined, pin);
-        await Promise.all([loadData(), onDataChanged()]);
+        await Promise.all([loadAdminData(pin), loadCalendar(), onDataChanged()]);
         onNotify(
           item.request.status.kind === 'approved'
-            ? '承認済休暇を取り消し、有給残日数を返還しました。'
+            ? '承認済休暇を取り消し、有給残日数と予約枠を戻しました。'
             : '申請を取り消しました。',
           'info',
         );
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
+          setSubView('calendar');
           onUnauthorized();
           return;
         }
         onNotify(error instanceof Error ? error.message : '取消に失敗しました。', 'error');
       }
-    };
-    if (item.request.status.kind === 'approved') {
-      ensureAdmin((pin) => void run(pin));
-    } else {
-      void run(adminPin);
-    }
+    });
+  };
+
+  const handleResyncBlock = (blockId: string): void => {
+    ensureAdmin(async (pin) => {
+      try {
+        const { block } = await resyncReservationBlockApi(blockId, pin);
+        await Promise.all([loadAdminData(pin), loadCalendar()]);
+        onNotify(
+          block.syncStatus === 'synced'
+            ? '予約管理アプリへ予約不可を再送信しました。'
+            : block.syncError ?? '再送信に失敗しました。',
+          block.syncStatus === 'synced' ? 'success' : 'error',
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setSubView('calendar');
+          onUnauthorized();
+          return;
+        }
+        onNotify(error instanceof Error ? error.message : '再送信に失敗しました。', 'error');
+      }
+    });
   };
 
   const openLedgerModal = (member: Staff): void => {
@@ -337,7 +415,7 @@ export function LeaveView({
         adminPin,
       );
       setGrantTarget(null);
-      await Promise.all([loadData(), onDataChanged()]);
+      await Promise.all([loadAdminData(), onDataChanged()]);
       onNotify(`${grantTarget.name} さんの有給残日数を更新しました。`, 'success');
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -356,7 +434,7 @@ export function LeaveView({
       setResendingNotif(true);
       try {
         const { notification } = await resendLeaveNotificationApi(item.request.id, pin);
-        await loadData();
+        await loadAdminData(pin);
         setNotifItem((prev) => (prev ? { ...prev, latestNotification: notification } : null));
         onNotify('LINE / Slack 通知を再送信しました。', 'success');
       } catch (error) {
@@ -383,144 +461,319 @@ export function LeaveView({
 
   return (
     <div className="settings-stack">
-      <section aria-label="有給・休暇申請と承認">
-        <div className="section-header">
-          <div>
-            <h2 className="section-title">有給・休暇管理</h2>
-            <p className="section-desc">
-              有給休暇は{settings.paidLeaveNoticeDays}日以上前（本日申請なら{' '}
-              <strong>{earliestPaidDate}</strong> 以降）に申請すると、管理者へ通知（現在:{' '}
-              <strong>{notificationChannelLabel}</strong>）され承認・却下が行えます。
-            </p>
+      <div className="section-header" style={{ marginBottom: 0 }}>
+        <div>
+          <h2 className="section-title">有給・休暇カレンダー</h2>
+          <p className="section-desc">
+            申請は管理者のみに送信され、承認された休暇結果だけがカレンダーと予約管理へ反映されます。
+            有給休暇は{settings.paidLeaveNoticeDays}日以上前（本日申請なら{' '}
+            <strong>{earliestPaidDate}</strong> 以降）に申請してください。
+          </p>
+        </div>
+
+        <div className="action-group">
+          <div className="segmented" role="group" aria-label="表示切替">
+            <button
+              type="button"
+              aria-pressed={subView === 'calendar'}
+              onClick={() => setSubView('calendar')}
+            >
+              カレンダー・申請
+            </button>
+            <button
+              type="button"
+              aria-pressed={subView === 'admin'}
+              onClick={handleOpenAdminView}
+            >
+              管理者承認・台帳{settings.adminPinEnabled && !adminPin ? ' 🔒' : ''}
+            </button>
           </div>
           <button type="button" className="btn btn-primary" onClick={() => openApplyModal()}>
             ＋ 有給・休暇を申請
           </button>
         </div>
+      </div>
 
-        <div className="toolbar">
-          <div className="filter-chips" role="group" aria-label="申請状態で絞り込み">
-            {(
-              [
-                ['all', 'すべて'],
-                ['pending', `承認待ち (${pendingCount})`],
-                ['approved', '承認済'],
-                ['rejected', '却下'],
-                ['cancelled', '取消済'],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className="chip"
-                aria-pressed={statusFilter === value}
-                onClick={() => setStatusFilter(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="hint">
-            最低出勤基準: 全体 {settings.minStaffPerDay}名 / 連携:{' '}
-            {settings.reservationMode === 'http'
-              ? '外部予約API'
-              : settings.reservationMode === 'mock'
-                ? '内蔵デモ予約'
-                : 'オフ'}
-          </div>
-        </div>
-
-        {loadError ? (
+      {subView === 'calendar' ? (
+        calendarError ? (
           <div className="inline-alert" role="alert">
-            {loadError}
+            {calendarError}
           </div>
-        ) : loading ? (
-          <div className="card empty-state">読み込み中...</div>
-        ) : visibleRequests.length === 0 ? (
-          <div className="card empty-state">該当する有給・休暇申請はありません。</div>
         ) : (
-          <div tabIndex={0} role="region" aria-labelledby={reqCaptionId} className="table-wrapper">
-            <table>
-              <caption id={reqCaptionId}>休暇申請・承認一覧（{visibleRequests.length}件）</caption>
-              <thead>
-                <tr>
-                  <th>取得日 / スタッフ</th>
-                  <th>種別</th>
-                  <th>状態</th>
-                  <th>理由</th>
-                  <th>警告・確認事項</th>
-                  <th>通知</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleRequests.map((item) => {
-                  const { request, staff: member, precheck: itemPrecheck } = item;
-                  const hasWarning = itemPrecheck.warnings.length > 0;
-                  return (
-                    <tr
-                      key={request.id}
-                      data-alert={request.status.kind === 'pending' && hasWarning ? 'true' : 'false'}
-                    >
-                      <th>
-                        <div>{formatDateShortJa(request.targetDate)}</div>
-                        <div className="hint">
-                          {member.name}（{STAFF_ROLE_LABELS[member.role]}）
-                        </div>
-                      </th>
-                      <td data-label="種別">{LEAVE_TYPE_LABELS[request.leaveType]}</td>
-                      <td data-label="状態">
-                        <span
-                          className={`badge ${
-                            request.status.kind === 'approved'
-                              ? 'badge-working'
-                              : request.status.kind === 'pending'
-                                ? 'badge-warning'
-                                : request.status.kind === 'rejected'
-                                  ? 'badge-danger'
-                                  : 'badge-leave'
-                          }`}
+          <LeaveCalendar
+            month={calendarMonth}
+            today={today}
+            entries={calendarEntries}
+            loading={calendarLoading}
+            onMonthChange={setCalendarMonth}
+            onSelectDate={(date) => openApplyModal({ date })}
+          />
+        )
+      ) : (
+        <>
+          <section aria-label="管理者専用 休暇申請と承認">
+            <div className="toolbar">
+              <div className="filter-chips" role="group" aria-label="申請状態で絞り込み">
+                {(
+                  [
+                    ['all', 'すべて'],
+                    ['pending', `承認待ち (${pendingCount})`],
+                    ['approved', '承認済'],
+                    ['rejected', '却下'],
+                    ['cancelled', '取消済'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="chip"
+                    aria-pressed={statusFilter === value}
+                    onClick={() => setStatusFilter(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="hint">
+                管理者専用表示 / 最低出勤基準: 全体 {settings.minStaffPerDay}名 / 通知:{' '}
+                {notificationChannelLabel}
+              </div>
+            </div>
+
+            {adminError ? (
+              <div className="inline-alert" role="alert">
+                {adminError}
+              </div>
+            ) : adminLoading ? (
+              <div className="card empty-state">読み込み中...</div>
+            ) : visibleRequests.length === 0 ? (
+              <div className="card empty-state">該当する有給・休暇申請はありません。</div>
+            ) : (
+              <div tabIndex={0} role="region" aria-labelledby={reqCaptionId} className="table-wrapper">
+                <table>
+                  <caption id={reqCaptionId}>
+                    管理者専用 申請・承認一覧（{visibleRequests.length}件）
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th>取得日 / スタッフ</th>
+                      <th>種別</th>
+                      <th>状態</th>
+                      <th>警告・確認事項</th>
+                      <th>通知 / 予約反映</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleRequests.map((item) => {
+                      const { request, staff: member, precheck: itemPrecheck } = item;
+                      const hasWarning = itemPrecheck.warnings.length > 0;
+                      return (
+                        <tr
+                          key={request.id}
+                          data-alert={
+                            request.status.kind === 'pending' && hasWarning ? 'true' : 'false'
+                          }
                         >
-                          {LEAVE_REQUEST_STATUS_LABELS[request.status.kind]}
-                        </span>
-                      </td>
-                      <td data-label="理由" style={{ whiteSpace: 'normal', maxWidth: '220px' }}>
-                        {request.reason}
-                        {request.status.kind === 'approved' || request.status.kind === 'rejected' ? (
-                          request.status.decisionNote ? (
-                            <div className="hint">管理者メモ: {request.status.decisionNote}</div>
-                          ) : null
-                        ) : null}
-                      </td>
-                      <td data-label="警告・確認事項" style={{ whiteSpace: 'normal', maxWidth: '260px' }}>
-                        {request.status.kind === 'pending' ? (
-                          itemPrecheck.warnings.length > 0 ? (
-                            <LeaveWarningPanel warnings={itemPrecheck.warnings} compact />
-                          ) : (
-                            <span className="hint">問題なし（残{itemPrecheck.remainingStaffCount}名）</span>
-                          )
-                        ) : request.warningSnapshot.length > 0 ? (
-                          <LeaveWarningPanel warnings={request.warningSnapshot} compact />
-                        ) : (
-                          <span className="hint">なし</span>
-                        )}
-                      </td>
-                      <td data-label="通知">
-                        {item.latestNotification ? (
-                          <span
-                            className={`badge ${
-                              item.latestNotification.deliveryStatus === 'sent'
-                                ? 'badge-clocked_out'
-                                : 'badge-danger'
-                            }`}
+                          <th>
+                            <div>{formatDateShortJa(request.targetDate)}</div>
+                            <div className="hint">
+                              {member.name}（{STAFF_ROLE_LABELS[member.role]}）
+                            </div>
+                          </th>
+                          <td data-label="種別">{LEAVE_TYPE_LABELS[request.leaveType]}</td>
+                          <td data-label="状態">
+                            <span
+                              className={`badge ${
+                                request.status.kind === 'approved'
+                                  ? 'badge-working'
+                                  : request.status.kind === 'pending'
+                                    ? 'badge-warning'
+                                    : request.status.kind === 'rejected'
+                                      ? 'badge-danger'
+                                      : 'badge-leave'
+                              }`}
+                            >
+                              {LEAVE_REQUEST_STATUS_LABELS[request.status.kind]}
+                            </span>
+                            {(request.status.kind === 'approved' ||
+                              request.status.kind === 'rejected') &&
+                            request.status.decisionNote ? (
+                              <div className="hint">メモ: {request.status.decisionNote}</div>
+                            ) : null}
+                          </td>
+                          <td
+                            data-label="警告・確認事項"
+                            style={{ whiteSpace: 'normal', maxWidth: '250px' }}
                           >
-                            {getNotificationChannelShort(item.latestNotification.channel)}
-                            {item.latestNotification.deliveryStatus === 'sent'
-                              ? '通知済'
-                              : '送信失敗'}
-                          </span>
+                            {request.status.kind === 'pending' ? (
+                              itemPrecheck.warnings.length > 0 ? (
+                                <LeaveWarningPanel warnings={itemPrecheck.warnings} compact />
+                              ) : (
+                                <span className="hint">
+                                  問題なし（残{itemPrecheck.remainingStaffCount}名）
+                                </span>
+                              )
+                            ) : request.warningSnapshot.length > 0 ? (
+                              <LeaveWarningPanel warnings={request.warningSnapshot} compact />
+                            ) : (
+                              <span className="hint">なし</span>
+                            )}
+                          </td>
+                          <td data-label="通知 / 予約反映">
+                            <div className="anomaly-list">
+                              {item.latestNotification ? (
+                                <span
+                                  className={`badge ${
+                                    item.latestNotification.deliveryStatus === 'sent'
+                                      ? 'badge-clocked_out'
+                                      : 'badge-danger'
+                                  }`}
+                                >
+                                  {getNotificationChannelShort(item.latestNotification.channel)}
+                                  {item.latestNotification.deliveryStatus === 'sent'
+                                    ? '通知済'
+                                    : '送信失敗'}
+                                </span>
+                              ) : (
+                                <span className="hint">未送信</span>
+                              )}
+                              {item.reservationBlock ? (
+                                <span
+                                  className={`badge ${
+                                    item.reservationBlock.syncStatus === 'failed'
+                                      ? 'badge-danger'
+                                      : 'badge-working'
+                                  }`}
+                                >
+                                  {item.reservationBlock.syncStatus === 'synced'
+                                    ? '予約不可反映済'
+                                    : item.reservationBlock.syncStatus === 'failed'
+                                      ? '予約同期失敗'
+                                      : '予約不可(ローカル)'}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td data-label="操作">
+                            <div className="action-group">
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setNotifItem(item)}
+                              >
+                                通知内容
+                              </button>
+                              {item.reservationBlock?.syncStatus === 'failed' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => handleResyncBlock(item.reservationBlock!.id)}
+                                >
+                                  予約再同期
+                                </button>
+                              ) : null}
+                              {request.status.kind === 'pending' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    onClick={() =>
+                                      ensureAdmin(() => {
+                                        setDecidingItem(item);
+                                        setDecisionMode('approve');
+                                        setDecisionNote('');
+                                        setDecisionError(null);
+                                      })
+                                    }
+                                  >
+                                    承認
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={() =>
+                                      ensureAdmin(() => {
+                                        setDecidingItem(item);
+                                        setDecisionMode('reject');
+                                        setDecisionNote('');
+                                        setDecisionError(null);
+                                      })
+                                    }
+                                  >
+                                    却下
+                                  </button>
+                                </>
+                              ) : null}
+                              {request.status.kind === 'pending' ||
+                              request.status.kind === 'approved' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => handleCancel(item)}
+                                >
+                                  取消
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section aria-label="有給残日数と年5日取得義務">
+            <div className="section-header">
+              <div>
+                <h2 className="section-title">有給残日数・年5日取得進捗（{currentYear}年）</h2>
+                <p className="section-desc">
+                  付与・取得・取消返還の履歴を台帳で管理し、年間5日取得義務の残日数を確認できます。
+                </p>
+              </div>
+            </div>
+
+            <div tabIndex={0} role="region" aria-labelledby={balCaptionId} className="table-wrapper">
+              <table>
+                <caption id={balCaptionId}>スタッフ別 有給管理台帳サマリー</caption>
+                <thead>
+                  <tr>
+                    <th>スタッフ</th>
+                    <th className="num-cell">保有残日数</th>
+                    <th className="num-cell">申請中</th>
+                    <th className="num-cell">利用可能残</th>
+                    <th className="num-cell">{currentYear}年 取得済</th>
+                    <th className="num-cell">年5日義務 残り</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.map((row) => (
+                    <tr key={row.staff.id}>
+                      <th>
+                        <div>{row.staff.name}</div>
+                        <div className="hint">{STAFF_ROLE_LABELS[row.staff.role]}</div>
+                      </th>
+                      <td data-label="保有残日数" className="num-cell">
+                        <strong>{row.staff.paidLeaveBalance}日</strong>
+                      </td>
+                      <td data-label="申請中" className="num-cell">
+                        {row.pendingDays}日
+                      </td>
+                      <td data-label="利用可能残" className="num-cell">
+                        {row.availableBalance}日
+                      </td>
+                      <td data-label="取得済" className="num-cell">
+                        {row.usedDaysInYear}日
+                      </td>
+                      <td data-label="年5日義務 残り" className="num-cell">
+                        {row.obligationRemaining > 0 ? (
+                          <span className="badge badge-warning">あと{row.obligationRemaining}日</span>
                         ) : (
-                          <span className="hint">未送信</span>
+                          <span className="badge badge-working">達成</span>
                         )}
                       </td>
                       <td data-label="操作">
@@ -528,150 +781,41 @@ export function LeaveView({
                           <button
                             type="button"
                             className="btn btn-outline btn-sm"
-                            onClick={() => setNotifItem(item)}
+                            onClick={() => openApplyModal({ staff: row.staff })}
                           >
-                            通知内容
+                            申請
                           </button>
-                          {request.status.kind === 'pending' ? (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() =>
-                                  ensureAdmin(() => {
-                                    setDecidingItem(item);
-                                    setDecisionMode('approve');
-                                    setDecisionNote('');
-                                    setDecisionError(null);
-                                  })
-                                }
-                              >
-                                承認
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                onClick={() =>
-                                  ensureAdmin(() => {
-                                    setDecidingItem(item);
-                                    setDecisionMode('reject');
-                                    setDecisionNote('');
-                                    setDecisionError(null);
-                                  })
-                                }
-                              >
-                                却下
-                              </button>
-                            </>
-                          ) : null}
-                          {request.status.kind === 'pending' || request.status.kind === 'approved' ? (
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              onClick={() => handleCancel(item)}
-                            >
-                              取消
-                            </button>
-                          ) : null}
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() =>
+                              ensureAdmin(() => {
+                                setGrantTarget(row.staff);
+                                setGrantDelta('10');
+                                setGrantNote('年次有給休暇付与');
+                                setGrantError(null);
+                              })
+                            }
+                          >
+                            付与・調整
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => openLedgerModal(row.staff)}
+                          >
+                            台帳
+                          </button>
                         </div>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section aria-label="有給残日数と年5日取得義務">
-        <div className="section-header">
-          <div>
-            <h2 className="section-title">有給残日数・年5日取得進捗（{currentYear}年）</h2>
-            <p className="section-desc">
-              付与・取得・取消返還の履歴を台帳で管理し、年間5日取得義務の残日数を確認できます。
-            </p>
-          </div>
-        </div>
-
-        <div tabIndex={0} role="region" aria-labelledby={balCaptionId} className="table-wrapper">
-          <table>
-            <caption id={balCaptionId}>スタッフ別 有給管理台帳サマリー</caption>
-            <thead>
-              <tr>
-                <th>スタッフ</th>
-                <th className="num-cell">保有残日数</th>
-                <th className="num-cell">申請中</th>
-                <th className="num-cell">利用可能残</th>
-                <th className="num-cell">{currentYear}年 取得済</th>
-                <th className="num-cell">年5日義務 残り</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {overview.map((row) => (
-                <tr key={row.staff.id}>
-                  <th>
-                    <div>{row.staff.name}</div>
-                    <div className="hint">{STAFF_ROLE_LABELS[row.staff.role]}</div>
-                  </th>
-                  <td data-label="保有残日数" className="num-cell">
-                    <strong>{row.staff.paidLeaveBalance}日</strong>
-                  </td>
-                  <td data-label="申請中" className="num-cell">
-                    {row.pendingDays}日
-                  </td>
-                  <td data-label="利用可能残" className="num-cell">
-                    {row.availableBalance}日
-                  </td>
-                  <td data-label="取得済" className="num-cell">
-                    {row.usedDaysInYear}日
-                  </td>
-                  <td data-label="年5日義務 残り" className="num-cell">
-                    {row.obligationRemaining > 0 ? (
-                      <span className="badge badge-warning">あと{row.obligationRemaining}日</span>
-                    ) : (
-                      <span className="badge badge-working">達成</span>
-                    )}
-                  </td>
-                  <td data-label="操作">
-                    <div className="action-group">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openApplyModal(row.staff)}
-                      >
-                        申請
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() =>
-                          ensureAdmin(() => {
-                            setGrantTarget(row.staff);
-                            setGrantDelta('10');
-                            setGrantNote('年次有給休暇付与');
-                            setGrantError(null);
-                          })
-                        }
-                      >
-                        付与・調整
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openLedgerModal(row.staff)}
-                      >
-                        台帳
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
 
       <ModalDialog
         open={applyOpen}
@@ -703,6 +847,10 @@ export function LeaveView({
         }
       >
         <form id="leave-apply-form" onSubmit={(event) => void handleApplySubmit(event)}>
+          <div className="inline-info" style={{ marginBottom: '0.9rem' }}>
+            申請内容は管理者のみに通知されます。承認された結果だけがカレンダーと予約管理（予約不可枠）へ反映されます。
+          </div>
+
           <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
             <div className="field">
               <label htmlFor="lv-staff">申請者</label>
@@ -794,18 +942,6 @@ export function LeaveView({
             </div>
           ) : null}
 
-          <div className="field" style={{ marginBottom: '0.9rem' }}>
-            <label htmlFor="lv-reason">申請理由</label>
-            <textarea
-              id="lv-reason"
-              required
-              maxLength={200}
-              value={applyReason}
-              onChange={(event) => setApplyReason(event.target.value)}
-              placeholder="私用・家族の用事など"
-            />
-          </div>
-
           {applyStaff?.hasPin ? (
             <div style={{ marginBottom: '0.9rem' }}>
               <PinPad value={applyPin} onChange={setApplyPin} label="申請者の4桁PINを入力" />
@@ -842,7 +978,7 @@ export function LeaveView({
               {deciding
                 ? '処理中...'
                 : decisionMode === 'approve'
-                  ? '承認して反映する'
+                  ? '承認してカレンダー・予約へ反映'
                   : '却下する'}
             </button>
           </>
@@ -858,7 +994,9 @@ export function LeaveView({
                   {LEAVE_TYPE_LABELS[decidingItem.request.leaveType]}
                 </div>
               </div>
-              <div className="hint">理由: {decidingItem.request.reason}</div>
+              {decisionMode === 'approve' ? (
+                <span className="badge badge-working">承認後は予約不可になります</span>
+              ) : null}
             </div>
 
             {decisionMode === 'approve' && decidingItem.precheck.warnings.length > 0 ? (
@@ -878,7 +1016,7 @@ export function LeaveView({
               />
             </div>
             <div className="field">
-              <label htmlFor="dec-note">コメント（任意）</label>
+              <label htmlFor="dec-note">管理者メモ（任意）</label>
               <textarea
                 id="dec-note"
                 maxLength={200}

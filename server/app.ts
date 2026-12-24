@@ -27,6 +27,7 @@ import { LEAVE_TYPES, type BootstrapPayload, type IsoTimestamp } from '../shared
 import { z } from 'zod';
 import {
   cancelLeaveRequest,
+  checkStaffBookable,
   correctAttendance,
   createLeaveRequest,
   createStaff,
@@ -40,15 +41,18 @@ import {
   grantPaidLeave,
   listAttendanceByMonth,
   listAuditLogs,
+  listLeaveCalendar,
   listLeaveRequests,
   listLocalReservations,
   listPaidLeaveLedger,
   listPaidLeaveOverview,
+  listReservationBlocks,
   listStaff,
   precheckLeaveRequest,
   punchAttendance,
   requireAdminAccess,
   resendLeaveNotification,
+  retryReservationBlockSync,
   syncLocalReservations,
   updateSettings,
   updateStaff,
@@ -259,7 +263,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       if (method === 'PUT' && pathname === '/api/attendance/correct') {
         requireAdminAccess(db, adminPinHeader);
         const body = attendanceCorrectionSchema.parse(await readJsonBody(req));
-        const result = correctAttendance(db, body, now);
+        const result = await correctAttendance(db, body, now);
         sendJson(res, 200, result);
         return;
       }
@@ -375,7 +379,16 @@ export function createServerApp(options: ServerAppOptions): Server {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/leave-calendar') {
+        const monthParam = url.searchParams.get('month') ?? toJstYearMonth(today);
+        const month = yearMonthSchema.parse(monthParam);
+        const entries = listLeaveCalendar(db, month);
+        sendJson(res, 200, { month, entries });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/leave-requests') {
+        requireAdminAccess(db, adminPinHeader);
         const statusParam = url.searchParams.get('status') ?? 'all';
         const statusFilter = z
           .enum(['all', 'pending', 'approved', 'rejected', 'cancelled'])
@@ -423,7 +436,7 @@ export function createServerApp(options: ServerAppOptions): Server {
         const body = cancelLeaveRequestSchema.parse(await readJsonBody(req));
         const settings = getSettings(db);
         const adminAuthorized = !settings.adminPinEnabled || verifyAdminPin(db, adminPinHeader ?? '');
-        const request = cancelLeaveRequest(db, requestId, {
+        const request = await cancelLeaveRequest(db, requestId, {
           adminAuthorized,
           staffPin: body.pin,
           today,
@@ -434,6 +447,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/paid-leave/overview') {
+        requireAdminAccess(db, adminPinHeader);
         const yearParam = url.searchParams.get('year') ?? today.slice(0, 4);
         const year = z.string().regex(/^\d{4}$/, '年は YYYY 形式で指定してください').parse(yearParam);
         const items = listPaidLeaveOverview(db, year);
@@ -485,6 +499,39 @@ export function createServerApp(options: ServerAppOptions): Server {
           today,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/integrations/reservations/blocks') {
+        const monthParam = url.searchParams.get('month');
+        const dateParam = url.searchParams.get('date');
+        const staffCodeParam = url.searchParams.get('staffCode');
+        const blocks = listReservationBlocks(db, {
+          month: monthParam ? yearMonthSchema.parse(monthParam) : undefined,
+          date: dateParam ? isoDateSchema.parse(dateParam) : undefined,
+          staffCode: staffCodeParam ?? undefined,
+        });
+        sendJson(res, 200, { blocks });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/integrations/reservations/availability') {
+        const dateParam = url.searchParams.get('date');
+        const staffCodeParam = url.searchParams.get('staffCode');
+        const date = isoDateSchema.parse(dateParam);
+        const staffCode = z.string().trim().min(1).max(40).parse(staffCodeParam);
+        sendJson(res, 200, checkStaffBookable(db, date, staffCode));
+        return;
+      }
+
+      const resyncMatch = pathname.match(
+        /^\/api\/integrations\/reservations\/blocks\/([^/]+)\/resync$/,
+      );
+      if (method === 'POST' && resyncMatch?.[1]) {
+        requireAdminAccess(db, adminPinHeader);
+        const blockId = decodeURIComponent(resyncMatch[1]);
+        const block = await retryReservationBlockSync(db, blockId, now);
+        sendJson(res, 200, { block });
         return;
       }
 

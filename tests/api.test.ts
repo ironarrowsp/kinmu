@@ -13,6 +13,7 @@ import type {
   AuditLogEntry,
   BootstrapPayload,
   IsoTimestamp,
+  LeaveCalendarEntry,
   LeavePrecheckResult,
   LeaveRequestWithContext,
   MonthlyStaffSummary,
@@ -250,6 +251,10 @@ describe('API integration', () => {
       headers: { 'X-Admin-Pin': '2468' },
     });
     expect(allowedRes.status).toBe(200);
+
+    expect((await fetch(`${baseUrl}/api/leave-requests`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/paid-leave/overview`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/leave-calendar?month=2027-01`)).status).toBe(200);
   });
 
   it('enforces 30-day paid leave notice, detects patient/shortage warnings, and updates ledger', async () => {
@@ -282,13 +287,18 @@ describe('API integration', () => {
         staffId: 'staff-takahashi',
         targetDate: '2027-01-25',
         leaveType: 'paid_leave',
-        reason: '家族旅行',
       }),
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as LeaveRequestWithContext;
     expect(created.request.status.kind).toBe('pending');
+    expect(created.request.reason).toBe('');
     expect(created.request.warningSnapshot.length).toBeGreaterThanOrEqual(2);
+
+    const pendingCalendarRes = await fetch(`${baseUrl}/api/leave-calendar?month=2027-01`);
+    const pendingCalendar = (await pendingCalendarRes.json()) as { entries: LeaveCalendarEntry[] };
+    expect(pendingCalendar.entries.some((e) => e.staffId === 'staff-takahashi')).toBe(false);
+    expect(pendingCalendar.entries.some((e) => e.staffId === 'staff-suzuki')).toBe(true);
 
     const approveRes = await fetch(
       `${baseUrl}/api/leave-requests/${created.request.id}/decide`,
@@ -302,6 +312,40 @@ describe('API integration', () => {
     const approved = (await approveRes.json()) as LeaveRequestWithContext;
     expect(approved.request.status.kind).toBe('approved');
     expect(approved.staff.paidLeaveBalance).toBe(11);
+    expect(approved.reservationBlock?.blockDate).toBe('2027-01-25');
+
+    const approvedCalendarRes = await fetch(`${baseUrl}/api/leave-calendar?month=2027-01`);
+    const approvedCalendar = (await approvedCalendarRes.json()) as { entries: LeaveCalendarEntry[] };
+    expect(
+      approvedCalendar.entries.some(
+        (e) => e.staffId === 'staff-takahashi' && e.date === '2027-01-25' && e.reservationBlocked,
+      ),
+    ).toBe(true);
+
+    const availBlocked = (await (
+      await fetch(`${baseUrl}/api/integrations/reservations/availability?date=2027-01-25&staffCode=H001`)
+    ).json()) as { bookable: boolean };
+    expect(availBlocked.bookable).toBe(false);
+
+    const blockedSyncRes = await fetch(`${baseUrl}/api/integrations/reservations/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        appointments: [
+          {
+            id: 'apt-should-fail',
+            appointmentDate: '2027-01-25',
+            startTime: '11:00',
+            endTime: '11:30',
+            patientName: '予約不可テスト',
+            staffCode: 'H001',
+            staffName: '高橋 美咲',
+            treatment: '定期検診',
+          },
+        ],
+      }),
+    });
+    expect(blockedSyncRes.status).toBe(409);
 
     const attendanceRes = await fetch(
       `${baseUrl}/api/attendance?month=2027-01&staffId=staff-takahashi`,
@@ -320,6 +364,11 @@ describe('API integration', () => {
       },
     );
     expect(cancelRes.status).toBe(200);
+
+    const availAfterCancel = (await (
+      await fetch(`${baseUrl}/api/integrations/reservations/availability?date=2027-01-25&staffCode=H001`)
+    ).json()) as { bookable: boolean };
+    expect(availAfterCancel.bookable).toBe(true);
 
     const ledgerRes = await fetch(`${baseUrl}/api/staff/staff-takahashi/paid-leave/ledger`);
     const ledgerBody = (await ledgerRes.json()) as { entries: PaidLeaveLedgerEntry[] };
@@ -654,6 +703,95 @@ describe('API integration', () => {
       await new Promise<void>((resolve) => lineServer.close(() => resolve()));
       lineDb.close();
       await new Promise<void>((resolve) => mockLine.close(() => resolve()));
+    }
+  });
+
+  it('pushes block and unblock events to external reservation block API on approve and cancel', async () => {
+    const events: { action: string; staffCode: string; date: string }[] = [];
+    const mockBlockApi = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          action: string;
+          staffCode: string;
+          date: string;
+        };
+        events.push(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise<void>((resolve) => mockBlockApi.listen(0, resolve));
+    const blockPort = (mockBlockApi.address() as AddressInfo).port;
+
+    try {
+      await fetch(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clinicName: 'さくら歯科クリニック',
+          morningStart: '09:00',
+          morningEnd: '13:00',
+          afternoonStart: '14:30',
+          afternoonEnd: '18:30',
+          dailyOvertimeThresholdMinutes: 480,
+          paidLeaveNoticeDays: 30,
+          minStaffPerDay: 4,
+          minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
+          reservationMode: 'http',
+          reservationApiUrl: '',
+          reservationBlockApiUrl: `http://127.0.0.1:${blockPort}/blocks`,
+          reservationApiTokenAction: { kind: 'keep' },
+          approvalChannelMode: 'none',
+          slackWebhookUrl: '',
+          slackSigningSecretAction: { kind: 'keep' },
+          lineTargetId: '',
+          lineChannelAccessTokenAction: { kind: 'keep' },
+          lineChannelSecretAction: { kind: 'keep' },
+          adminPinAction: { kind: 'keep' },
+        }),
+      });
+
+      const created = (await (
+        await fetch(`${baseUrl}/api/leave-requests`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            staffId: 'staff-takahashi',
+            targetDate: '2027-01-25',
+            leaveType: 'paid_leave',
+          }),
+        })
+      ).json()) as LeaveRequestWithContext;
+
+      const approved = (await (
+        await fetch(`${baseUrl}/api/leave-requests/${created.request.id}/decide`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: 'approve', actor: '院長', decisionNote: '' }),
+        })
+      ).json()) as LeaveRequestWithContext;
+
+      expect(approved.reservationBlock?.syncStatus).toBe('synced');
+      expect(events[0]).toMatchObject({
+        action: 'block',
+        staffCode: 'H001',
+        date: '2027-01-25',
+      });
+
+      await fetch(`${baseUrl}/api/leave-requests/${created.request.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(events[1]).toMatchObject({
+        action: 'unblock',
+        staffCode: 'H001',
+        date: '2027-01-25',
+      });
+    } finally {
+      await new Promise<void>((resolve) => mockBlockApi.close(() => resolve()));
     }
   });
 });

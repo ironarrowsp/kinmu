@@ -1167,3 +1167,136 @@ dialog::backdrop {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+.calendar-wrapper {
+  overflow-x: auto;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(92px, 1fr));
+  border-left: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+}
+
+.calendar-header {
+  border-bottom: none;
+}
+
+.calendar-weekday {
+  padding: 0.5rem 0.6rem;
+  background: var(--surface-muted);
+  border-right: 1px solid var(--border);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.calendar-weekday[data-weekend='sun'] {
+  color: var(--danger);
+}
+
+.calendar-weekday[data-weekend='sat'] {
+  color: var(--secondary);
+}
+
+.calendar-cell {
+  min-height: 98px;
+  padding: 0.45rem;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.calendar-empty {
+  background: var(--bg);
+}
+
+.calendar-cell[data-today='true'] {
+  background: #f0fdfa;
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.calendar-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+}
+
+.calendar-day-num {
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.calendar-cell[data-weekend='sun'] .calendar-day-num {
+  color: var(--danger);
+}
+
+.calendar-cell[data-weekend='sat'] .calendar-day-num {
+  color: var(--secondary);
+}
+
+.calendar-add-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.calendar-add-btn:hover {
+  background: var(--primary-soft);
+  color: var(--primary-text);
+}
+
+.calendar-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.calendar-chip {
+  padding: 0.25rem 0.4rem;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  border-left: 3px solid var(--primary);
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.calendar-chip[data-type='absence'] {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-left-color: var(--danger);
+}
+
+.calendar-chip[data-type='clinic_holiday'] {
+  background: var(--slate-soft);
+  color: var(--slate-text);
+  border-left-color: #64748b;
+}
+
+.calendar-chip-name {
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.calendar-chip-meta {
+  font-size: 0.68rem;
+  opacity: 0.9;
+}

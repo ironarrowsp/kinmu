@@ -78,6 +78,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
       min_staff_by_role_json TEXT NOT NULL DEFAULT '{"dentist":1,"hygienist":1,"assistant":1,"receptionist":1}',
       reservation_mode TEXT NOT NULL DEFAULT 'mock' CHECK (reservation_mode IN ('mock', 'http', 'disabled')),
       reservation_api_url TEXT NOT NULL DEFAULT '',
+      reservation_block_api_url TEXT NOT NULL DEFAULT '',
       reservation_api_token TEXT,
       approval_channel_mode TEXT NOT NULL DEFAULT 'mock' CHECK (approval_channel_mode IN ('none', 'mock', 'slack', 'line')),
       slack_webhook_url TEXT NOT NULL DEFAULT '',
@@ -198,6 +199,25 @@ export function createDatabase(dbPath: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_approval_notifications_request
       ON approval_notifications(leave_request_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS reservation_staff_blocks (
+      id TEXT PRIMARY KEY,
+      staff_id TEXT NOT NULL REFERENCES staff(id),
+      staff_code TEXT NOT NULL,
+      staff_name TEXT NOT NULL,
+      block_date TEXT NOT NULL,
+      leave_type TEXT NOT NULL CHECK (leave_type IN ('paid_leave', 'half_paid_leave', 'absence', 'clinic_holiday')),
+      all_day INTEGER NOT NULL DEFAULT 1 CHECK (all_day IN (0, 1)),
+      source_request_id TEXT,
+      sync_status TEXT NOT NULL DEFAULT 'local_only' CHECK (sync_status IN ('synced', 'failed', 'local_only')),
+      sync_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(staff_id, block_date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_reservation_blocks_date
+      ON reservation_staff_blocks(block_date);
   `);
 
   migrateClinicSettingsColumns(db);
@@ -233,6 +253,10 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
     {
       name: 'reservation_api_url',
       sql: `ALTER TABLE clinic_settings ADD COLUMN reservation_api_url TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'reservation_block_api_url',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN reservation_block_api_url TEXT NOT NULL DEFAULT ''`,
     },
     {
       name: 'reservation_api_token',
@@ -663,7 +687,7 @@ export function seedLeaveAndReservationsIfEmpty(db: DatabaseSync, now: IsoTimest
           'staff-suzuki',
           demoDate,
           'paid_leave',
-          '家族の予定のため',
+          '',
           JSON.stringify(approvedStatus),
           'approved',
           32,
@@ -675,7 +699,7 @@ export function seedLeaveAndReservationsIfEmpty(db: DatabaseSync, now: IsoTimest
           'staff-ito',
           demoDate,
           'paid_leave',
-          '大学の試験準備のため',
+          '',
           JSON.stringify(pendingStatus),
           'pending',
           32,
@@ -684,5 +708,50 @@ export function seedLeaveAndReservationsIfEmpty(db: DatabaseSync, now: IsoTimest
         );
       });
     }
+  }
+
+  const blockCountRow = db
+    .prepare('SELECT COUNT(*) AS count FROM reservation_staff_blocks')
+    .get();
+  const blockCount =
+    blockCountRow && typeof blockCountRow.count === 'number' ? blockCountRow.count : 0;
+
+  if (blockCount === 0) {
+    const suzukiApproved = db
+      .prepare(
+        `SELECT r.target_date, r.leave_type, s.id AS staff_id, s.staff_code, s.name AS staff_name
+         FROM leave_requests r
+         JOIN staff s ON s.id = r.staff_id
+         WHERE r.status_kind = 'approved'`,
+      )
+      .all();
+    const insertBlock = db.prepare(
+      `INSERT OR IGNORE INTO reservation_staff_blocks (
+        id, staff_id, staff_code, staff_name, block_date, leave_type, all_day,
+        source_request_id, sync_status, sync_error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 'synced', NULL, ?, ?)`,
+    );
+    withTransaction(db, () => {
+      for (const row of suzukiApproved) {
+        if (
+          typeof row.staff_id === 'string' &&
+          typeof row.staff_code === 'string' &&
+          typeof row.staff_name === 'string' &&
+          typeof row.target_date === 'string' &&
+          typeof row.leave_type === 'string'
+        ) {
+          insertBlock.run(
+            `blk-${row.staff_id}-${row.target_date}`,
+            row.staff_id,
+            row.staff_code,
+            row.staff_name,
+            row.target_date,
+            row.leave_type,
+            now,
+            now,
+          );
+        }
+      }
+    });
   }
 }

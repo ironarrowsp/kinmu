@@ -4,7 +4,9 @@ import { isoDateSchema, timeHHMMSchema } from '../shared/domain/schemas.ts';
 import type {
   ClinicSettings,
   IsoDate,
+  LeaveType,
   ReservationAppointment,
+  ReservationBlockSyncStatus,
   ReservationCheckResult,
   Staff,
   TimeHHMM,
@@ -271,6 +273,70 @@ export async function testReservationConnection(params: {
       source: 'http',
       message: `接続できませんでした（${describeFetchError(error)}）。`,
       sampleCount: 0,
+    };
+  }
+}
+
+export async function pushStaffBlockToReservationApp(params: {
+  settings: ClinicSettings;
+  apiToken: string | null;
+  action: 'block' | 'unblock';
+  staff: { readonly staffCode: string; readonly name: string };
+  date: IsoDate;
+  leaveType: LeaveType;
+}): Promise<{ syncStatus: ReservationBlockSyncStatus; syncError: string | null }> {
+  const { settings, apiToken, action, staff, date, leaveType } = params;
+
+  if (settings.reservationMode === 'disabled') {
+    return { syncStatus: 'local_only', syncError: null };
+  }
+  if (settings.reservationMode === 'mock') {
+    return { syncStatus: 'synced', syncError: null };
+  }
+  if (!settings.reservationBlockApiUrl) {
+    return { syncStatus: 'local_only', syncError: null };
+  }
+
+  let endpoint: URL;
+  try {
+    endpoint = new URL(settings.reservationBlockApiUrl);
+  } catch {
+    return {
+      syncStatus: 'failed',
+      syncError: '予約ブロックAPI URLの形式が正しくありません。',
+    };
+  }
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiToken) {
+      headers.Authorization = `Bearer ${apiToken}`;
+    }
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action,
+        staffCode: staff.staffCode,
+        staffName: staff.name,
+        date,
+        leaveType,
+        allDay: leaveType !== 'half_paid_leave',
+        reason: '休暇のため予約不可',
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      return {
+        syncStatus: 'failed',
+        syncError: `予約ブロックAPIがエラーを返しました（HTTP ${response.status}）。`,
+      };
+    }
+    return { syncStatus: 'synced', syncError: null };
+  } catch (error) {
+    return {
+      syncStatus: 'failed',
+      syncError: `予約ブロックAPI送信エラー（${describeFetchError(error)}）。`,
     };
   }
 }

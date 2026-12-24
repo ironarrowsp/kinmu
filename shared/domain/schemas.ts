@@ -261,7 +261,7 @@ export const createLeaveRequestSchema = z.object({
   staffId: staffIdSchema,
   targetDate: isoDateSchema,
   leaveType: z.enum(LEAVE_TYPES),
-  reason: z.string().trim().min(1, '申請理由を入力してください').max(200),
+  reason: z.string().trim().max(200).optional().default(''),
   pin: pinSchema.optional(),
 });
 
@@ -304,6 +304,7 @@ export const updateSettingsSchema = z.object({
   }),
   reservationMode: z.enum(RESERVATION_MODES).default('mock'),
   reservationApiUrl: z.string().trim().max(500).default(''),
+  reservationBlockApiUrl: z.string().trim().max(500).default(''),
   reservationApiTokenAction: z
     .discriminatedUnion('kind', [
       z.object({ kind: z.literal('keep') }),

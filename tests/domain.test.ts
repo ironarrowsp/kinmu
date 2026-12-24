@@ -36,6 +36,7 @@ const baseSettings: ClinicSettings = {
   minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },
   reservationMode: 'mock',
   reservationApiUrl: '',
+  reservationBlockApiUrl: '',
   reservationApiHasToken: false,
   approvalChannelMode: 'mock',
   slackWebhookUrl: '',

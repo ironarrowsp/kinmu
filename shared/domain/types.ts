@@ -185,6 +185,33 @@ export type LeaveRequestStatus =
       readonly cancelledAt: IsoTimestamp;
     };
 
+export const RESERVATION_BLOCK_SYNC_STATUSES = ['synced', 'failed', 'local_only'] as const;
+export type ReservationBlockSyncStatus = (typeof RESERVATION_BLOCK_SYNC_STATUSES)[number];
+
+export interface ReservationStaffBlock {
+  readonly id: string;
+  readonly staffId: StaffId;
+  readonly staffCode: string;
+  readonly staffName: string;
+  readonly blockDate: IsoDate;
+  readonly leaveType: LeaveType;
+  readonly allDay: boolean;
+  readonly syncStatus: ReservationBlockSyncStatus;
+  readonly syncError: string | null;
+  readonly updatedAt: IsoTimestamp;
+}
+
+export interface LeaveCalendarEntry {
+  readonly date: IsoDate;
+  readonly staffId: StaffId;
+  readonly staffCode: string;
+  readonly staffName: string;
+  readonly role: StaffRole;
+  readonly leaveType: LeaveType;
+  readonly reservationBlocked: boolean;
+  readonly syncStatus: ReservationBlockSyncStatus | null;
+}
+
 export interface ReservationAppointment {
   readonly id: string;
   readonly appointmentDate: IsoDate;
@@ -272,6 +299,7 @@ export interface LeaveRequestWithContext {
   readonly staff: Staff;
   readonly precheck: LeavePrecheckResult;
   readonly latestNotification: ApprovalNotification | null;
+  readonly reservationBlock: ReservationStaffBlock | null;
 }
 
 export interface PaidLeaveLedgerEntry {
@@ -308,6 +336,7 @@ export interface ClinicSettings {
   readonly minStaffByRole: Record<StaffRole, number>;
   readonly reservationMode: ReservationMode;
   readonly reservationApiUrl: string;
+  readonly reservationBlockApiUrl: string;
   readonly reservationApiHasToken: boolean;
   readonly approvalChannelMode: ApprovalChannelMode;
   readonly slackWebhookUrl: string;

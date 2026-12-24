@@ -7,6 +7,7 @@ import type {
   ClinicSettings,
   EmploymentType,
   IsoDate,
+  LeaveCalendarEntry,
   LeavePrecheckResult,
   LeaveRequest,
   LeaveRequestWithContext,
@@ -16,6 +17,7 @@ import type {
   PunchAction,
   ReservationAppointment,
   ReservationMode,
+  ReservationStaffBlock,
   Staff,
   StaffId,
   StaffPaidLeaveOverview,
@@ -247,6 +249,7 @@ export interface UpdateSettingsInput {
   minStaffByRole: Record<StaffRole, number>;
   reservationMode: ReservationMode;
   reservationApiUrl: string;
+  reservationBlockApiUrl: string;
   reservationApiTokenAction: { kind: 'keep' } | { kind: 'set'; token: string } | { kind: 'clear' };
   approvalChannelMode: ApprovalChannelMode;
   slackWebhookUrl: string;
@@ -281,17 +284,23 @@ export function checkLeaveRequest(params: {
   return requestJson(`/api/leave-requests/check?${query.toString()}`);
 }
 
+export function fetchLeaveCalendar(
+  month: YearMonth,
+): Promise<{ month: YearMonth; entries: readonly LeaveCalendarEntry[] }> {
+  return requestJson(`/api/leave-calendar?month=${encodeURIComponent(month)}`);
+}
+
 export function fetchLeaveRequests(
   status: 'all' | 'pending' | 'approved' | 'rejected' | 'cancelled' = 'all',
+  adminPin: string | null = null,
 ): Promise<{ items: readonly LeaveRequestWithContext[] }> {
-  return requestJson(`/api/leave-requests?status=${encodeURIComponent(status)}`);
+  return requestJson(`/api/leave-requests?status=${encodeURIComponent(status)}`, { adminPin });
 }
 
 export function createLeaveRequestApi(payload: {
   staffId: StaffId;
   targetDate: IsoDate;
   leaveType: LeaveType;
-  reason: string;
   pin?: string;
 }): Promise<LeaveRequestWithContext> {
   return requestJson('/api/leave-requests', {
@@ -330,8 +339,9 @@ export function cancelLeaveRequestApi(
 
 export function fetchPaidLeaveOverview(
   year: string,
+  adminPin: string | null = null,
 ): Promise<{ year: string; items: readonly StaffPaidLeaveOverview[] }> {
-  return requestJson(`/api/paid-leave/overview?year=${encodeURIComponent(year)}`);
+  return requestJson(`/api/paid-leave/overview?year=${encodeURIComponent(year)}`, { adminPin });
 }
 
 export function fetchPaidLeaveLedger(
@@ -393,6 +403,23 @@ export function testApprovalNotificationApi(
   adminPin: string | null,
 ): Promise<{ ok: boolean; channel: ApprovalChannelMode; message: string }> {
   return requestJson('/api/integrations/notifications/test', {
+    method: 'POST',
+    adminPin,
+  });
+}
+
+export function fetchReservationBlocks(
+  month?: YearMonth,
+): Promise<{ blocks: readonly ReservationStaffBlock[] }> {
+  const query = month ? `?month=${encodeURIComponent(month)}` : '';
+  return requestJson(`/api/integrations/reservations/blocks${query}`);
+}
+
+export function resyncReservationBlockApi(
+  blockId: string,
+  adminPin: string | null,
+): Promise<{ block: ReservationStaffBlock }> {
+  return requestJson(`/api/integrations/reservations/blocks/${encodeURIComponent(blockId)}/resync`, {
     method: 'POST',
     adminPin,
   });

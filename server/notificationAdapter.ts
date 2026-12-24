@@ -137,7 +137,7 @@ export function formatLeaveNotificationText(
     `【有給・休暇申請】${staff.name}（${STAFF_ROLE_LABELS[staff.role]}）`,
     `希望日: ${request.targetDate}（${request.daysInAdvanceAtSubmit}日前申請）`,
     `種別: ${LEAVE_TYPE_LABELS[request.leaveType]}`,
-    `理由: ${request.reason}`,
+    ...(request.reason ? [`理由: ${request.reason}`] : []),
     `当日出勤予定: ${precheck.remainingStaffCount}名 / 全${precheck.totalActiveStaff}名`,
   ];
   const warningLines = formatWarningLines(precheck);

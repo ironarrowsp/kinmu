@@ -39,6 +39,7 @@ import {
   EMPLOYMENT_TYPES,
   LEAVE_TYPES,
   PAID_LEAVE_LEDGER_KINDS,
+  RESERVATION_BLOCK_SYNC_STATUSES,
   RESERVATION_MODES,
   STAFF_ROLES,
   type ApprovalNotification,
@@ -50,6 +51,7 @@ import {
   type CompletedBreak,
   type IsoDate,
   type IsoTimestamp,
+  type LeaveCalendarEntry,
   type LeavePrecheckResult,
   type LeaveRequest,
   type LeaveRequestId,
@@ -58,6 +60,8 @@ import {
   type MonthlyStaffSummary,
   type PaidLeaveLedgerEntry,
   type ReservationAppointment,
+  type ReservationBlockSyncStatus,
+  type ReservationStaffBlock,
   type Staff,
   type StaffId,
   type StaffPaidLeaveOverview,
@@ -72,6 +76,7 @@ import {
 import {
   fetchStaffAppointmentsForDate,
   mapLocalReservationRow,
+  pushStaffBlockToReservationApp,
 } from './reservationAdapter.ts';
 
 export type DomainErrorCode =
@@ -104,6 +109,7 @@ const settingsRowSchema = z.object({
   min_staff_by_role_json: z.string(),
   reservation_mode: z.enum(RESERVATION_MODES),
   reservation_api_url: z.string(),
+  reservation_block_api_url: z.string(),
   reservation_api_token: z.string().nullable(),
   approval_channel_mode: z.enum(APPROVAL_CHANNEL_MODES),
   slack_webhook_url: z.string(),
@@ -123,6 +129,35 @@ const approvalNotificationRowSchema = z.object({
   error_message: z.string().nullable(),
   created_at: isoTimestampSchema,
 });
+
+const reservationBlockRowSchema = z.object({
+  id: z.string(),
+  staff_id: staffIdSchema,
+  staff_code: z.string(),
+  staff_name: z.string(),
+  block_date: isoDateSchema,
+  leave_type: z.enum(LEAVE_TYPES),
+  all_day: z.number(),
+  sync_status: z.enum(RESERVATION_BLOCK_SYNC_STATUSES),
+  sync_error: z.string().nullable(),
+  updated_at: isoTimestampSchema,
+});
+
+function mapReservationBlockRow(row: unknown): ReservationStaffBlock {
+  const parsed = reservationBlockRowSchema.parse(row);
+  return {
+    id: parsed.id,
+    staffId: parsed.staff_id,
+    staffCode: parsed.staff_code,
+    staffName: parsed.staff_name,
+    blockDate: parsed.block_date,
+    leaveType: parsed.leave_type,
+    allDay: parsed.all_day === 1,
+    syncStatus: parsed.sync_status,
+    syncError: parsed.sync_error,
+    updatedAt: parsed.updated_at,
+  };
+}
 
 const leaveRequestRowSchema = z.object({
   id: leaveRequestIdSchema,
@@ -253,6 +288,7 @@ function getSettingsInternal(db: DatabaseSync): {
       minStaffByRole,
       reservationMode: parsed.reservation_mode,
       reservationApiUrl: parsed.reservation_api_url,
+      reservationBlockApiUrl: parsed.reservation_block_api_url,
       reservationApiHasToken: parsed.reservation_api_token !== null,
       approvalChannelMode: parsed.approval_channel_mode,
       slackWebhookUrl: parsed.slack_webhook_url,
@@ -357,6 +393,7 @@ export function updateSettings(
 
     if (input.reservationMode === 'http') {
       assertHttpUrlIfPresent(input.reservationApiUrl, '外部予約アプリAPIのURL');
+      assertHttpUrlIfPresent(input.reservationBlockApiUrl, '予約ブロックAPIのURL');
     }
     if (input.approvalChannelMode === 'slack') {
       assertHttpUrlIfPresent(input.slackWebhookUrl, 'Slack Incoming Webhook URL');
@@ -389,6 +426,7 @@ export function updateSettings(
            min_staff_by_role_json = ?,
            reservation_mode = ?,
            reservation_api_url = ?,
+           reservation_block_api_url = ?,
            reservation_api_token = ?,
            approval_channel_mode = ?,
            slack_webhook_url = ?,
@@ -411,6 +449,7 @@ export function updateSettings(
       JSON.stringify(input.minStaffByRole),
       input.reservationMode,
       input.reservationApiUrl,
+      input.reservationBlockApiUrl,
       nextApiToken,
       input.approvalChannelMode,
       input.slackWebhookUrl,
@@ -730,13 +769,13 @@ function buildCorrectedWorkStatus(
   };
 }
 
-export function correctAttendance(
+export async function correctAttendance(
   db: DatabaseSync,
   input: z.infer<typeof attendanceCorrectionSchema>,
   now: IsoTimestamp,
-): AttendanceRecordWithMetrics {
-  return withTransaction(db, () => {
-    getStaffInternal(db, input.staffId);
+): Promise<AttendanceRecordWithMetrics> {
+  const result = withTransaction(db, () => {
+    const { staff } = getStaffInternal(db, input.staffId);
 
     const nextStatus: WorkStatus =
       input.mode === 'leave'
@@ -776,6 +815,24 @@ export function correctAttendance(
       now,
     );
 
+    let removedBlock = false;
+    if (input.mode === 'leave') {
+      upsertReservationBlockRow(db, {
+        staff,
+        date: input.workDate,
+        leaveType: input.leaveType,
+        sourceRequestId: null,
+        syncStatus: 'local_only',
+        syncError: null,
+        now,
+      });
+    } else {
+      const deleted = db
+        .prepare('DELETE FROM reservation_staff_blocks WHERE staff_id = ? AND block_date = ?')
+        .run(input.staffId, input.workDate);
+      removedBlock = Number(deleted.changes) > 0;
+    }
+
     const updatedRecord: AttendanceRecord = {
       id: recordId,
       staffId: input.staffId,
@@ -786,10 +843,110 @@ export function correctAttendance(
     };
     const settings = getSettings(db);
     return {
-      record: updatedRecord,
-      metrics: calculateDayMetrics(updatedRecord, settings, toJstDate(now), now),
+      staff,
+      removedBlock,
+      recordWithMetrics: {
+        record: updatedRecord,
+        metrics: calculateDayMetrics(updatedRecord, settings, toJstDate(now), now),
+      },
     };
   });
+
+  if (input.mode === 'leave') {
+    const { settings, reservationApiToken } = getSettingsInternal(db);
+    const sync = await pushStaffBlockToReservationApp({
+      settings,
+      apiToken: reservationApiToken,
+      action: 'block',
+      staff: result.staff,
+      date: input.workDate,
+      leaveType: input.leaveType,
+    });
+    updateReservationBlockSync(db, result.staff.id, input.workDate, sync.syncStatus, sync.syncError, now);
+  } else if (result.removedBlock) {
+    const { settings, reservationApiToken } = getSettingsInternal(db);
+    const sync = await pushStaffBlockToReservationApp({
+      settings,
+      apiToken: reservationApiToken,
+      action: 'unblock',
+      staff: result.staff,
+      date: input.workDate,
+      leaveType: 'paid_leave',
+    });
+    if (sync.syncStatus === 'failed') {
+      process.stderr.write(`Reservation unblock failed for ${result.staff.staffCode} ${input.workDate}: ${sync.syncError}\n`);
+    }
+  }
+
+  return result.recordWithMetrics;
+}
+
+function upsertReservationBlockRow(
+  db: DatabaseSync,
+  params: {
+    staff: Staff;
+    date: IsoDate;
+    leaveType: LeaveType;
+    sourceRequestId: LeaveRequestId | null;
+    syncStatus: ReservationBlockSyncStatus;
+    syncError: string | null;
+    now: IsoTimestamp;
+  },
+): void {
+  const id = `blk-${params.staff.id}-${params.date}`;
+  db.prepare(
+    `INSERT INTO reservation_staff_blocks (
+      id, staff_id, staff_code, staff_name, block_date, leave_type, all_day,
+      source_request_id, sync_status, sync_error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(staff_id, block_date) DO UPDATE SET
+      staff_code = excluded.staff_code,
+      staff_name = excluded.staff_name,
+      leave_type = excluded.leave_type,
+      all_day = excluded.all_day,
+      source_request_id = excluded.source_request_id,
+      sync_status = excluded.sync_status,
+      sync_error = excluded.sync_error,
+      updated_at = excluded.updated_at`,
+  ).run(
+    id,
+    params.staff.id,
+    params.staff.staffCode,
+    params.staff.name,
+    params.date,
+    params.leaveType,
+    params.leaveType === 'half_paid_leave' ? 0 : 1,
+    params.sourceRequestId,
+    params.syncStatus,
+    params.syncError,
+    params.now,
+    params.now,
+  );
+}
+
+function updateReservationBlockSync(
+  db: DatabaseSync,
+  staffId: StaffId,
+  date: IsoDate,
+  syncStatus: ReservationBlockSyncStatus,
+  syncError: string | null,
+  now: IsoTimestamp,
+): void {
+  db.prepare(
+    `UPDATE reservation_staff_blocks
+     SET sync_status = ?, sync_error = ?, updated_at = ?
+     WHERE staff_id = ? AND block_date = ?`,
+  ).run(syncStatus, syncError, now, staffId, date);
+}
+
+function getReservationBlocksMap(db: DatabaseSync): Map<string, ReservationStaffBlock> {
+  const rows = db.prepare('SELECT * FROM reservation_staff_blocks').all();
+  const map = new Map<string, ReservationStaffBlock>();
+  for (const row of rows) {
+    const block = mapReservationBlockRow(row);
+    map.set(`${block.staffId}:${block.blockDate}`, block);
+  }
+  return map;
 }
 
 export function listAuditLogs(
@@ -1041,6 +1198,7 @@ export async function listLeaveRequests(
   const activeStaff = listStaff(db, { activeOnly: true });
   const { settings, reservationApiToken } = getSettingsInternal(db);
   const latestNotifications = getLatestNotificationsMap(db);
+  const blocksMap = getReservationBlocksMap(db);
 
   const results: LeaveRequestWithContext[] = [];
   for (const row of rows) {
@@ -1076,7 +1234,8 @@ export async function listLeaveRequests(
     });
 
     const latestNotification = latestNotifications.get(request.id) ?? null;
-    results.push({ request, staff, precheck, latestNotification });
+    const reservationBlock = blocksMap.get(`${request.staffId}:${request.targetDate}`) ?? null;
+    results.push({ request, staff, precheck, latestNotification, reservationBlock });
   }
 
   return results;
@@ -1170,7 +1329,7 @@ export async function createLeaveRequest(
     now,
     lineApiBaseUrl,
   });
-  return { request, staff, precheck, latestNotification };
+  return { request, staff, precheck, latestNotification, reservationBlock: null };
 }
 
 export async function resendLeaveNotification(
@@ -1295,7 +1454,7 @@ export async function decideLeaveRequest(
         -cost,
         nextBalance,
         current.targetDate,
-        `休暇申請承認: ${current.reason}`,
+        current.reason ? `休暇申請承認: ${current.reason}` : '休暇申請承認',
         input.actor,
         now,
       );
@@ -1335,11 +1494,21 @@ export async function decideLeaveRequest(
       `aud-${randomUUID()}`,
       recordId,
       input.actor,
-      `有給・休暇申請の承認（${current.reason}）`,
+      current.reason ? `有給・休暇申請の承認（${current.reason}）` : '有給・休暇申請の承認',
       beforeJson,
       afterJson,
       now,
     );
+
+    upsertReservationBlockRow(db, {
+      staff,
+      date: current.targetDate,
+      leaveType: current.leaveType,
+      sourceRequestId: requestId,
+      syncStatus: 'local_only',
+      syncError: null,
+      now,
+    });
 
     const approvedStatus = {
       kind: 'approved' as const,
@@ -1356,12 +1525,36 @@ export async function decideLeaveRequest(
     return getStaffInternal(db, staff.id).staff;
   });
 
+  if (input.decision === 'approve') {
+    const { settings, reservationApiToken } = getSettingsInternal(db);
+    const sync = await pushStaffBlockToReservationApp({
+      settings,
+      apiToken: reservationApiToken,
+      action: 'block',
+      staff: updatedStaff,
+      date: existing.targetDate,
+      leaveType: existing.leaveType,
+    });
+    updateReservationBlockSync(
+      db,
+      updatedStaff.id,
+      existing.targetDate,
+      sync.syncStatus,
+      sync.syncError,
+      now,
+    );
+  }
+
   const request = getLeaveRequestInternal(db, requestId);
   const latestNotification = getLatestNotificationForRequest(db, requestId);
-  return { request, staff: updatedStaff, precheck, latestNotification };
+  const blockRow = db
+    .prepare('SELECT * FROM reservation_staff_blocks WHERE staff_id = ? AND block_date = ?')
+    .get(updatedStaff.id, existing.targetDate);
+  const reservationBlock = blockRow ? mapReservationBlockRow(blockRow) : null;
+  return { request, staff: updatedStaff, precheck, latestNotification, reservationBlock };
 }
 
-export function cancelLeaveRequest(
+export async function cancelLeaveRequest(
   db: DatabaseSync,
   requestId: LeaveRequestId,
   options: {
@@ -1370,8 +1563,8 @@ export function cancelLeaveRequest(
     today: IsoDate;
     now: IsoTimestamp;
   },
-): LeaveRequest {
-  return withTransaction(db, () => {
+): Promise<LeaveRequest> {
+  const outcome = withTransaction(db, () => {
     const current = getLeaveRequestInternal(db, requestId);
     if (current.status.kind !== 'pending' && current.status.kind !== 'approved') {
       throw new DomainError('CONFLICT', 409, 'この申請は取り消せません。');
@@ -1387,7 +1580,8 @@ export function cancelLeaveRequest(
       }
     }
 
-    if (current.status.kind === 'approved' && isPaidLeaveType(current.leaveType)) {
+    const wasApproved = current.status.kind === 'approved';
+    if (wasApproved && isPaidLeaveType(current.leaveType)) {
       const refund = getPaidLeaveDayCost(current.leaveType);
       const nextBalance = Math.round((staff.paidLeaveBalance + refund) * 10) / 10;
       db.prepare('UPDATE staff SET paid_leave_balance = ?, updated_at = ? WHERE id = ?').run(
@@ -1411,7 +1605,14 @@ export function cancelLeaveRequest(
       );
     }
 
-    if (current.status.kind === 'approved' && current.targetDate >= options.today) {
+    if (wasApproved) {
+      db.prepare('DELETE FROM reservation_staff_blocks WHERE staff_id = ? AND block_date = ?').run(
+        staff.id,
+        current.targetDate,
+      );
+    }
+
+    if (wasApproved && current.targetDate >= options.today) {
       const existingAttendanceRow = db
         .prepare('SELECT id, status_json FROM attendance_records WHERE staff_id = ? AND work_date = ?')
         .get(staff.id, current.targetDate);
@@ -1438,8 +1639,31 @@ export function cancelLeaveRequest(
        WHERE id = ?`,
     ).run(JSON.stringify(cancelledStatus), options.now, requestId);
 
-    return getLeaveRequestInternal(db, requestId);
+    return {
+      request: getLeaveRequestInternal(db, requestId),
+      wasApproved,
+      staff,
+    };
   });
+
+  if (outcome.wasApproved) {
+    const { settings, reservationApiToken } = getSettingsInternal(db);
+    const sync = await pushStaffBlockToReservationApp({
+      settings,
+      apiToken: reservationApiToken,
+      action: 'unblock',
+      staff: outcome.staff,
+      date: outcome.request.targetDate,
+      leaveType: outcome.request.leaveType,
+    });
+    if (sync.syncStatus === 'failed') {
+      process.stderr.write(
+        `Reservation unblock failed for ${outcome.staff.staffCode} ${outcome.request.targetDate}: ${sync.syncError}\n`,
+      );
+    }
+  }
+
+  return outcome.request;
 }
 
 export function grantPaidLeave(
@@ -1563,12 +1787,173 @@ export function listLocalReservations(db: DatabaseSync): readonly ReservationApp
   return rows.map(mapLocalReservationRow);
 }
 
+export function listLeaveCalendar(
+  db: DatabaseSync,
+  month: YearMonth,
+): readonly LeaveCalendarEntry[] {
+  const staffMap = new Map(listStaff(db).map((member) => [member.id, member]));
+  const blocksMap = getReservationBlocksMap(db);
+  const byKey = new Map<string, LeaveCalendarEntry>();
+
+  const requestRows = db
+    .prepare(
+      `SELECT staff_id, target_date, leave_type
+       FROM leave_requests
+       WHERE status_kind = 'approved' AND target_date LIKE ?
+       ORDER BY target_date ASC`,
+    )
+    .all(`${month}-%`);
+
+  for (const row of requestRows) {
+    if (
+      typeof row.staff_id !== 'string' ||
+      typeof row.target_date !== 'string' ||
+      typeof row.leave_type !== 'string'
+    ) {
+      continue;
+    }
+    const staff = staffMap.get(row.staff_id as StaffId);
+    const leaveParsed = z.enum(LEAVE_TYPES).safeParse(row.leave_type);
+    if (!staff || !leaveParsed.success) continue;
+    const key = `${staff.id}:${row.target_date}`;
+    const block = blocksMap.get(key) ?? null;
+    byKey.set(key, {
+      date: row.target_date as IsoDate,
+      staffId: staff.id,
+      staffCode: staff.staffCode,
+      staffName: staff.name,
+      role: staff.role,
+      leaveType: leaveParsed.data,
+      reservationBlocked: block !== null,
+      syncStatus: block?.syncStatus ?? null,
+    });
+  }
+
+  const attendanceRows = db
+    .prepare(
+      `SELECT staff_id, work_date, status_json
+       FROM attendance_records
+       WHERE work_date LIKE ?
+       ORDER BY work_date ASC`,
+    )
+    .all(`${month}-%`);
+
+  for (const row of attendanceRows) {
+    if (
+      typeof row.staff_id !== 'string' ||
+      typeof row.work_date !== 'string' ||
+      typeof row.status_json !== 'string'
+    ) {
+      continue;
+    }
+    const status = parseStatusJson(row.status_json);
+    if (status.kind !== 'leave') continue;
+    const staff = staffMap.get(row.staff_id as StaffId);
+    if (!staff) continue;
+    const key = `${staff.id}:${row.work_date}`;
+    if (byKey.has(key)) continue;
+    const block = blocksMap.get(key) ?? null;
+    byKey.set(key, {
+      date: row.work_date as IsoDate,
+      staffId: staff.id,
+      staffCode: staff.staffCode,
+      staffName: staff.name,
+      role: staff.role,
+      leaveType: status.leaveType,
+      reservationBlocked: block !== null,
+      syncStatus: block?.syncStatus ?? null,
+    });
+  }
+
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.date === b.date ? a.staffCode.localeCompare(b.staffCode) : a.date.localeCompare(b.date),
+  );
+}
+
+export function listReservationBlocks(
+  db: DatabaseSync,
+  filter?: { month?: YearMonth; date?: IsoDate; staffCode?: string },
+): readonly ReservationStaffBlock[] {
+  const rows = db
+    .prepare('SELECT * FROM reservation_staff_blocks ORDER BY block_date ASC, staff_code ASC')
+    .all();
+  return rows.map(mapReservationBlockRow).filter((block) => {
+    if (filter?.month && !block.blockDate.startsWith(`${filter.month}-`)) return false;
+    if (filter?.date && block.blockDate !== filter.date) return false;
+    if (filter?.staffCode && block.staffCode !== filter.staffCode) return false;
+    return true;
+  });
+}
+
+export function checkStaffBookable(
+  db: DatabaseSync,
+  date: IsoDate,
+  staffCode: string,
+): { bookable: boolean; reason: string | null; block: ReservationStaffBlock | null } {
+  const row = db
+    .prepare('SELECT * FROM reservation_staff_blocks WHERE block_date = ? AND staff_code = ?')
+    .get(date, staffCode);
+  if (!row) {
+    return { bookable: true, reason: null, block: null };
+  }
+  const block = mapReservationBlockRow(row);
+  return {
+    bookable: false,
+    reason: `${block.staffName}（${block.staffCode}）は${block.blockDate}が休暇のため予約できません。`,
+    block,
+  };
+}
+
+export async function retryReservationBlockSync(
+  db: DatabaseSync,
+  blockId: string,
+  now: IsoTimestamp,
+): Promise<ReservationStaffBlock> {
+  const row = db.prepare('SELECT * FROM reservation_staff_blocks WHERE id = ?').get(blockId);
+  if (!row) {
+    throw new DomainError('NOT_FOUND', 404, '予約不可ブロックが見つかりません。');
+  }
+  const block = mapReservationBlockRow(row);
+  const { settings, reservationApiToken } = getSettingsInternal(db);
+  const sync = await pushStaffBlockToReservationApp({
+    settings,
+    apiToken: reservationApiToken,
+    action: 'block',
+    staff: { staffCode: block.staffCode, name: block.staffName },
+    date: block.blockDate,
+    leaveType: block.leaveType,
+  });
+  updateReservationBlockSync(
+    db,
+    block.staffId,
+    block.blockDate,
+    sync.syncStatus,
+    sync.syncError,
+    now,
+  );
+  const updated = db.prepare('SELECT * FROM reservation_staff_blocks WHERE id = ?').get(blockId);
+  return mapReservationBlockRow(updated);
+}
+
 export function syncLocalReservations(
   db: DatabaseSync,
   input: z.infer<typeof syncReservationsSchema>,
   now: IsoTimestamp,
 ): number {
   return withTransaction(db, () => {
+    for (const apt of input.appointments) {
+      if (apt.staffCode) {
+        const check = checkStaffBookable(db, apt.appointmentDate, apt.staffCode);
+        if (!check.bookable) {
+          throw new DomainError(
+            'CONFLICT',
+            409,
+            check.reason ?? '休暇中のスタッフへの予約は登録できません。',
+          );
+        }
+      }
+    }
+
     const upsert = db.prepare(
       `INSERT INTO reservation_appointments (
         id, appointment_date, start_time, end_time, patient_name, staff_code, staff_name, treatment, source, updated_at

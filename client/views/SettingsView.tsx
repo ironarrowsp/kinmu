@@ -4,6 +4,7 @@ import {
   createStaffRequest,
   fetchAllStaff,
   fetchLocalReservations,
+  fetchReservationBlocks,
   syncLocalReservationsApi,
   testApprovalNotificationApi,
   testReservationConnectionApi,
@@ -26,6 +27,7 @@ import {
   type IsoDate,
   type ReservationAppointment,
   type ReservationMode,
+  type ReservationStaffBlock,
   type Staff,
   type StaffRole,
   type TimeHHMM,
@@ -94,6 +96,10 @@ export function SettingsView({
     settings.reservationMode,
   );
   const [reservationApiUrl, setReservationApiUrl] = useState(settings.reservationApiUrl);
+  const [reservationBlockApiUrl, setReservationBlockApiUrl] = useState(
+    settings.reservationBlockApiUrl,
+  );
+  const [reservationBlocks, setReservationBlocks] = useState<readonly ReservationStaffBlock[]>([]);
   const [reservationTokenMode, setReservationTokenMode] = useState<'keep' | 'set' | 'clear'>(
     'keep',
   );
@@ -123,6 +129,7 @@ export function SettingsView({
   const [aptStaffCode, setAptStaffCode] = useState('');
   const [aptTreatment, setAptTreatment] = useState('定期検診');
   const [addingApt, setAddingApt] = useState(false);
+  const [aptError, setAptError] = useState<string | null>(null);
   const [adminPinMode, setAdminPinMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newAdminPin, setNewAdminPin] = useState('');
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -143,6 +150,7 @@ export function SettingsView({
     setMinRoleReceptionist(String(settings.minStaffByRole.receptionist));
     setReservationMode(settings.reservationMode);
     setReservationApiUrl(settings.reservationApiUrl);
+    setReservationBlockApiUrl(settings.reservationBlockApiUrl);
     setApprovalChannelMode(settings.approvalChannelMode);
     setSlackWebhookUrl(settings.slackWebhookUrl);
     setLineTargetId(settings.lineTargetId);
@@ -150,8 +158,12 @@ export function SettingsView({
 
   const loadReservations = useCallback(async () => {
     try {
-      const res = await fetchLocalReservations(adminPin);
+      const [res, blk] = await Promise.all([
+        fetchLocalReservations(adminPin),
+        fetchReservationBlocks(),
+      ]);
       setLocalAppointments(res.appointments);
+      setReservationBlocks(blk.blocks);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         onUnauthorized();
@@ -336,6 +348,7 @@ export function SettingsView({
           },
           reservationMode,
           reservationApiUrl,
+          reservationBlockApiUrl,
           reservationApiTokenAction,
           approvalChannelMode,
           slackWebhookUrl,
@@ -663,6 +676,19 @@ export function SettingsView({
                     placeholder="http://localhost:4000/api/appointments"
                   />
                 </div>
+                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
+                  <label htmlFor="set-res-block-url">予約不可（ブロック）通知API URL</label>
+                  <span className="hint">
+                    承認時に POST block / 取消時に POST unblock を送信
+                  </span>
+                  <input
+                    id="set-res-block-url"
+                    type="url"
+                    value={reservationBlockApiUrl}
+                    onChange={(event) => setReservationBlockApiUrl(event.target.value)}
+                    placeholder="http://localhost:4000/api/staff-blocks"
+                  />
+                </div>
                 <div className="field" style={{ minWidth: '200px' }}>
                   <label htmlFor="set-res-tok-mode">
                     認証トークン（現在: {settings.reservationApiHasToken ? '設定済' : '未設定'}）
@@ -975,16 +1001,42 @@ export function SettingsView({
           </summary>
           <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
             <div className="inline-info">
-              外部予約管理アプリからは <code>GET ?date=YYYY-MM-DD&amp;staffCode=...&amp;staffName=...</code>{' '}
-              に対し、<code>{`{ "appointments": [{ "id", "date", "startTime", "endTime", "patientName", "staffCode", "staffName", "treatment" }] }`}</code>{' '}
-              を返すか、<code>POST /api/integrations/reservations/sync</code> で同期できます。
+              <div>
+                <strong>予約照会:</strong>{' '}
+                <code>GET ?date=YYYY-MM-DD&amp;staffCode=...&amp;staffName=...</code>
+              </div>
+              <div>
+                <strong>予約不可（ブロック）Pull参照:</strong>{' '}
+                <code>GET /api/integrations/reservations/blocks?month=YYYY-MM</code> および{' '}
+                <code>GET /api/integrations/reservations/availability?date=YYYY-MM-DD&amp;staffCode=H001</code>
+              </div>
+              <div>
+                <strong>予約不可 Push通知:</strong> 休暇承認時に設定URLへ{' '}
+                <code>{`POST { "action": "block" | "unblock", "staffCode", "date", "leaveType", "allDay" }`}</code>
+              </div>
             </div>
+            {reservationBlocks.length > 0 ? (
+              <div>
+                <div className="hint" style={{ fontWeight: 700, marginBottom: '0.35rem' }}>
+                  現在の予約不可ブロック一覧（{reservationBlocks.length}件）
+                </div>
+                <ul className="audit-list">
+                  {reservationBlocks.map((block) => (
+                    <li key={block.id} className="audit-item">
+                      {block.blockDate} / {block.staffName}（{block.staffCode}） — 予約不可
+                      （同期状態: {block.syncStatus}）
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             <form
               onSubmit={async (event) => {
                 event.preventDefault();
                 if (!aptDate || !aptPatient || !aptStaffCode) return;
                 const target = allStaff.find((s) => s.staffCode === aptStaffCode);
                 setAddingApt(true);
+                setAptError(null);
                 try {
                   await syncLocalReservationsApi(
                     [
@@ -1009,7 +1061,10 @@ export function SettingsView({
                     onUnauthorized();
                     return;
                   }
-                  onNotify(error instanceof Error ? error.message : '追加に失敗しました。', 'error');
+                  const message =
+                    error instanceof Error ? error.message : '追加に失敗しました。';
+                  setAptError(message);
+                  onNotify(message, 'error');
                 } finally {
                   setAddingApt(false);
                 }
@@ -1093,6 +1148,11 @@ export function SettingsView({
               >
                 {addingApt ? '追加中...' : 'デモ/同期予約を追加'}
               </button>
+              {aptError ? (
+                <div className="inline-alert" role="alert" style={{ marginTop: '0.6rem' }}>
+                  {aptError}
+                </div>
+              ) : null}
             </form>
             {localAppointments.length > 0 ? (
               <ul className="audit-list">
