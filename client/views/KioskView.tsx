@@ -97,7 +97,10 @@ export function KioskView({
 
   const selectedEntry = selectedStaff ? recordByStaff.get(selectedStaff.id) : undefined;
   const selectedStatus: WorkStatus = selectedEntry?.record.status ?? { kind: 'not_started' };
-  const availableActions = getAvailableActions(selectedStatus);
+  const availableActions = getAvailableActions(selectedStatus, {
+    breakPunchEnabled: settings.breakPunchEnabled,
+  });
+  const showBreakCounter = settings.breakPunchEnabled || counts.on_break > 0;
 
   const dateText = new Intl.DateTimeFormat('ja-JP', {
     timeZone: 'Asia/Tokyo',
@@ -170,15 +173,21 @@ export function KioskView({
             {timeText}
           </p>
         </div>
-        <div className="hero-stats" aria-label="本日の出勤状況">
+        <div
+          className="hero-stats"
+          aria-label="本日の出勤状況"
+          data-cols={showBreakCounter ? '4' : '3'}
+        >
           <div className="hero-stat">
             <span className="hero-stat-label">出勤中</span>
             <span className="hero-stat-value">{counts.working}</span>
           </div>
-          <div className="hero-stat">
-            <span className="hero-stat-label">休憩中</span>
-            <span className="hero-stat-value">{counts.on_break}</span>
-          </div>
+          {showBreakCounter ? (
+            <div className="hero-stat">
+              <span className="hero-stat-label">休憩中</span>
+              <span className="hero-stat-value">{counts.on_break}</span>
+            </div>
+          ) : null}
           <div className="hero-stat">
             <span className="hero-stat-label">退勤済</span>
             <span className="hero-stat-value">{counts.clocked_out}</span>

@@ -496,11 +496,12 @@ describe('API integration', () => {
         expect(row?.min_staff_per_day).toBe(4);
         expect(row?.reservation_mode).toBe('mock');
         const notifRow = migrated
-          .prepare('SELECT approval_channel_mode, qr_punch_enabled, qr_token_ttl_seconds FROM clinic_settings WHERE id = 1')
+          .prepare('SELECT approval_channel_mode, qr_punch_enabled, qr_token_ttl_seconds, break_punch_enabled FROM clinic_settings WHERE id = 1')
           .get();
         expect(notifRow?.approval_channel_mode).toBe('mock');
         expect(notifRow?.qr_punch_enabled).toBe(1);
         expect(notifRow?.qr_token_ttl_seconds).toBe(60);
+        expect(notifRow?.break_punch_enabled).toBe(1);
       } finally {
         migrated.close();
       }
@@ -876,5 +877,51 @@ describe('API integration', () => {
         })
       ).status,
     ).toBe(403);
+  });
+
+  it('enforces clock-in/clock-out only mode when breakPunchEnabled is false', async () => {
+    const updateRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clinicName: 'さくら歯科クリニック',
+        morningStart: '09:00',
+        morningEnd: '13:00',
+        afternoonStart: '14:30',
+        afternoonEnd: '18:30',
+        dailyOvertimeThresholdMinutes: 480,
+        breakPunchEnabled: false,
+        adminPinAction: { kind: 'keep' },
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+
+    const qrRes = await fetch(`${baseUrl}/api/qr/current`);
+    const qr = (await qrRes.json()) as QrCurrentPayload;
+    const session = (await (
+      await fetch(`${baseUrl}/api/qr/session?token=${encodeURIComponent(qr.token)}`)
+    ).json()) as QrSessionPayload;
+    expect(session.breakPunchEnabled).toBe(false);
+
+    const clockIn = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'clock_in' }),
+    });
+    expect(clockIn.status).toBe(200);
+
+    const breakBlocked = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'break_start' }),
+    });
+    expect(breakBlocked.status).toBe(403);
+
+    const clockOut = await fetch(`${baseUrl}/api/punch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId: 'staff-takahashi', action: 'clock_out' }),
+    });
+    expect(clockOut.status).toBe(200);
   });
 });

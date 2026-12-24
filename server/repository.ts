@@ -124,6 +124,7 @@ const settingsRowSchema = z.object({
   qr_token_ttl_seconds: z.number(),
   qr_base_url: z.string(),
   qr_secret: z.string(),
+  break_punch_enabled: z.number(),
   approval_channel_mode: z.enum(APPROVAL_CHANNEL_MODES),
   slack_webhook_url: z.string(),
   slack_signing_secret: z.string().nullable(),
@@ -307,6 +308,7 @@ function getSettingsInternal(db: DatabaseSync): {
       qrPunchEnabled: parsed.qr_punch_enabled === 1,
       qrTokenTtlSeconds: parsed.qr_token_ttl_seconds,
       qrBaseUrl: parsed.qr_base_url,
+      breakPunchEnabled: parsed.break_punch_enabled === 1,
       approvalChannelMode: parsed.approval_channel_mode,
       slackWebhookUrl: parsed.slack_webhook_url,
       slackHasSigningSecret: parsed.slack_signing_secret !== null,
@@ -453,6 +455,7 @@ export function updateSettings(
            qr_punch_enabled = ?,
            qr_token_ttl_seconds = ?,
            qr_base_url = ?,
+           break_punch_enabled = ?,
            approval_channel_mode = ?,
            slack_webhook_url = ?,
            slack_signing_secret = ?,
@@ -479,6 +482,7 @@ export function updateSettings(
       input.qrPunchEnabled ? 1 : 0,
       input.qrTokenTtlSeconds,
       normalizedQrBaseUrl,
+      input.breakPunchEnabled ? 1 : 0,
       input.approvalChannelMode,
       input.slackWebhookUrl,
       nextSlackSecret,
@@ -690,6 +694,15 @@ export function punchAttendance(
       }
     }
 
+    const settings = getSettings(db);
+    if (!settings.breakPunchEnabled && input.action === 'break_start') {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        '現在の打刻設定では休憩打刻は無効になっています。',
+      );
+    }
+
     const workDate = toJstDate(now);
     const existingRow = db
       .prepare('SELECT * FROM attendance_records WHERE staff_id = ? AND work_date = ?')
@@ -724,7 +737,6 @@ export function punchAttendance(
       note,
       updatedAt: now,
     };
-    const settings = getSettings(db);
     return {
       record: updatedRecord,
       metrics: calculateDayMetrics(updatedRecord, settings, workDate, now),
@@ -798,6 +810,7 @@ export function verifyQrSession(
     clinicName: settings.clinicName,
     today,
     expiresAt,
+    breakPunchEnabled: settings.breakPunchEnabled,
     staff,
     todayRecords,
   };

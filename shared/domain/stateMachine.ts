@@ -11,12 +11,15 @@ export type PunchTransitionResult =
       readonly message: string;
     };
 
-export function getAvailableActions(status: WorkStatus): readonly PunchAction[] {
+export function getAvailableActions(
+  status: WorkStatus,
+  options?: { readonly breakPunchEnabled?: boolean },
+): readonly PunchAction[] {
   switch (status.kind) {
     case 'not_started':
       return ['clock_in'];
     case 'working':
-      return ['break_start', 'clock_out'];
+      return options?.breakPunchEnabled === false ? ['clock_out'] : ['break_start', 'clock_out'];
     case 'on_break':
       return ['break_end'];
     case 'clocked_out':

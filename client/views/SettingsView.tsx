@@ -102,6 +102,7 @@ export function SettingsView({
   const [qrPunchEnabled, setQrPunchEnabled] = useState(settings.qrPunchEnabled);
   const [qrTokenTtlSeconds, setQrTokenTtlSeconds] = useState(String(settings.qrTokenTtlSeconds));
   const [qrBaseUrl, setQrBaseUrl] = useState(settings.qrBaseUrl);
+  const [breakPunchEnabled, setBreakPunchEnabled] = useState(settings.breakPunchEnabled);
   const [reservationBlocks, setReservationBlocks] = useState<readonly ReservationStaffBlock[]>([]);
   const [reservationTokenMode, setReservationTokenMode] = useState<'keep' | 'set' | 'clear'>(
     'keep',
@@ -157,6 +158,7 @@ export function SettingsView({
     setQrPunchEnabled(settings.qrPunchEnabled);
     setQrTokenTtlSeconds(String(settings.qrTokenTtlSeconds));
     setQrBaseUrl(settings.qrBaseUrl);
+    setBreakPunchEnabled(settings.breakPunchEnabled);
     setApprovalChannelMode(settings.approvalChannelMode);
     setSlackWebhookUrl(settings.slackWebhookUrl);
     setLineTargetId(settings.lineTargetId);
@@ -359,6 +361,7 @@ export function SettingsView({
           qrPunchEnabled,
           qrTokenTtlSeconds: qrPunchEnabled ? Number(qrTokenTtlSeconds) : settings.qrTokenTtlSeconds,
           qrBaseUrl: qrPunchEnabled ? qrBaseUrl : settings.qrBaseUrl,
+          breakPunchEnabled,
           approvalChannelMode,
           slackWebhookUrl,
           slackSigningSecretAction: toSecretAction(slackSecretMode, newSlackSecret),
@@ -949,6 +952,20 @@ export function SettingsView({
           ) : null}
 
           <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
+            <div className="field" style={{ width: '100%' }}>
+              <label htmlFor="set-punch-mode">打刻設定（打刻モード）</label>
+              <span className="hint">
+                「出勤・退勤のみ」にすると、打刻画面・スマホQR画面から休憩ボタンを非表示にし、休憩不足アラートも出しません。
+              </span>
+              <select
+                id="set-punch-mode"
+                value={breakPunchEnabled ? 'with_break' : 'clock_only'}
+                onChange={(event) => setBreakPunchEnabled(event.target.value === 'with_break')}
+              >
+                <option value="with_break">出勤・休憩・退勤（通常）</option>
+                <option value="clock_only">出勤・退勤の打刻のみ（休憩を含まない）</option>
+              </select>
+            </div>
             <div style={{ width: '100%' }}>
               <label className="toggle-label">
                 <input

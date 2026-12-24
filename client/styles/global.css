@@ -251,6 +251,10 @@ textarea {
   gap: 0.625rem;
 }
 
+.hero-stats[data-cols='3'] {
+  grid-template-columns: repeat(3, minmax(84px, 1fr));
+}
+
 .hero-stat {
   background: rgb(255 255 255 / 0.15);
   border: 1px solid rgb(255 255 255 / 0.22);

@@ -341,6 +341,7 @@ export interface ClinicSettings {
   readonly qrPunchEnabled: boolean;
   readonly qrTokenTtlSeconds: number;
   readonly qrBaseUrl: string;
+  readonly breakPunchEnabled: boolean;
   readonly approvalChannelMode: ApprovalChannelMode;
   readonly slackWebhookUrl: string;
   readonly slackHasSigningSecret: boolean;
@@ -419,6 +420,7 @@ export interface QrSessionPayload {
   readonly clinicName: string;
   readonly today: IsoDate;
   readonly expiresAt: IsoTimestamp;
+  readonly breakPunchEnabled: boolean;
   readonly staff: readonly Staff[];
   readonly todayRecords: readonly AttendanceRecordWithMetrics[];
 }

@@ -42,6 +42,7 @@ const baseSettings: ClinicSettings = {
   qrPunchEnabled: true,
   qrTokenTtlSeconds: 60,
   qrBaseUrl: '',
+  breakPunchEnabled: true,
   approvalChannelMode: 'mock',
   slackWebhookUrl: '',
   slackHasSigningSecret: false,
@@ -169,6 +170,24 @@ describe('stateMachine', () => {
       false,
     );
   });
+
+  it('hides break_start when breakPunchEnabled is false while allowing break_end to finish active breaks', () => {
+    const day = '2026-12-24' as IsoDate;
+    const working: WorkStatus = {
+      kind: 'working',
+      clockInAt: fromJstDateAndTime(day, '09:00' as TimeHHMM),
+      completedBreaks: [],
+    };
+    expect(getAvailableActions(working, { breakPunchEnabled: false })).toEqual(['clock_out']);
+
+    const onBreak: WorkStatus = {
+      kind: 'on_break',
+      clockInAt: fromJstDateAndTime(day, '09:00' as TimeHHMM),
+      completedBreaks: [],
+      activeBreakStartAt: fromJstDateAndTime(day, '13:00' as TimeHHMM),
+    };
+    expect(getAvailableActions(onBreak, { breakPunchEnabled: false })).toEqual(['break_end']);
+  });
 });
 
 describe('calculation', () => {
@@ -247,6 +266,14 @@ describe('calculation', () => {
     expect(m8.workMinutes).toBe(495);
     expect(m8.breakMinutes).toBe(45);
     expect(m8.anomalies).toContain('insufficient_break');
+
+    const noBreakModeMetrics = calculateDayMetrics(
+      over8h,
+      { ...baseSettings, breakPunchEnabled: false },
+      '2026-12-24' as IsoDate,
+      fromJstDateAndTime('2026-12-24' as IsoDate, '09:00' as TimeHHMM),
+    );
+    expect(noBreakModeMetrics.anomalies).not.toContain('insufficient_break');
   });
 
   it('detects missing clock out and unclosed break on past days without inflating hours', () => {

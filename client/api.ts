@@ -256,6 +256,7 @@ export interface UpdateSettingsInput {
   qrPunchEnabled: boolean;
   qrTokenTtlSeconds: number;
   qrBaseUrl: string;
+  breakPunchEnabled: boolean;
   approvalChannelMode: ApprovalChannelMode;
   slackWebhookUrl: string;
   slackSigningSecretAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };

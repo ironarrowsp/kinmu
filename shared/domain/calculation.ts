@@ -115,8 +115,8 @@ export function calculateDayMetrics(
       const overtimeMinutes = Math.max(0, workMinutes - settings.dailyOvertimeThresholdMinutes);
       const anomalies: AnomalyKind[] = [];
       if (
-        (workMinutes > 480 && breakMinutes < 60) ||
-        (workMinutes > 360 && breakMinutes < 45)
+        settings.breakPunchEnabled &&
+        ((workMinutes > 480 && breakMinutes < 60) || (workMinutes > 360 && breakMinutes < 45))
       ) {
         anomalies.push('insufficient_break');
       }

@@ -85,6 +85,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
       qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 60,
       qr_base_url TEXT NOT NULL DEFAULT '',
       qr_secret TEXT NOT NULL DEFAULT '',
+      break_punch_enabled INTEGER NOT NULL DEFAULT 1 CHECK (break_punch_enabled IN (0, 1)),
       approval_channel_mode TEXT NOT NULL DEFAULT 'mock' CHECK (approval_channel_mode IN ('none', 'mock', 'slack', 'line')),
       slack_webhook_url TEXT NOT NULL DEFAULT '',
       slack_signing_secret TEXT,
@@ -282,6 +283,10 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
     {
       name: 'qr_secret',
       sql: `ALTER TABLE clinic_settings ADD COLUMN qr_secret TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'break_punch_enabled',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN break_punch_enabled INTEGER NOT NULL DEFAULT 1',
     },
     {
       name: 'approval_channel_mode',

@@ -90,7 +90,9 @@ export function MobileQrPunchView() {
     ? session?.todayRecords.find((item) => item.record.staffId === selectedStaff.id)
     : undefined;
   const currentStatus: WorkStatus = recordEntry?.record.status ?? { kind: 'not_started' };
-  const actions = getAvailableActions(currentStatus);
+  const actions = getAvailableActions(currentStatus, {
+    breakPunchEnabled: session?.breakPunchEnabled ?? true,
+  });
 
   const handleSelectStaff = (staffId: string): void => {
     setSelectedStaffId(staffId);

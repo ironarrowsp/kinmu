@@ -322,6 +322,7 @@ export const updateSettingsSchema = z.object({
   qrPunchEnabled: z.boolean().default(true),
   qrTokenTtlSeconds: z.number().int().min(15).max(300).default(60),
   qrBaseUrl: z.string().trim().max(500).default(''),
+  breakPunchEnabled: z.boolean().default(true),
   approvalChannelMode: z.enum(APPROVAL_CHANNEL_MODES).default('mock'),
   slackWebhookUrl: z.string().trim().max(500).default(''),
   slackSigningSecretAction: secretActionSchema.default({ kind: 'keep' }),
