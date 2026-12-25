@@ -6,7 +6,6 @@ import { QrPunchCard } from '../components/QrPunchCard.tsx';
 import { getAvailableActions } from '../../shared/domain/stateMachine.ts';
 import { toJstHHMM } from '../../shared/domain/time.ts';
 import {
-  EMPLOYMENT_TYPE_LABELS,
   LEAVE_TYPE_LABELS,
   PUNCH_ACTION_LABELS,
   STAFF_ROLES,
@@ -78,20 +77,6 @@ export function KioskView({
 
   const recordByStaff = new Map(todayRecords.map((item) => [item.record.staffId, item]));
 
-  const counts = {
-    working: 0,
-    on_break: 0,
-    clocked_out: 0,
-    not_started: 0,
-  };
-  for (const member of staff) {
-    const kind = recordByStaff.get(member.id)?.record.status.kind ?? 'not_started';
-    if (kind === 'working') counts.working += 1;
-    else if (kind === 'on_break') counts.on_break += 1;
-    else if (kind === 'clocked_out') counts.clocked_out += 1;
-    else counts.not_started += 1;
-  }
-
   const filteredStaff =
     roleFilter === 'all' ? staff : staff.filter((member) => member.role === roleFilter);
 
@@ -100,7 +85,9 @@ export function KioskView({
   const availableActions = getAvailableActions(selectedStatus, {
     breakPunchEnabled: settings.breakPunchEnabled,
   });
-  const showBreakCounter = settings.breakPunchEnabled || counts.on_break > 0;
+  const showBreakLegend =
+    settings.breakPunchEnabled ||
+    staff.some((member) => recordByStaff.get(member.id)?.record.status.kind === 'on_break');
 
   const dateText = new Intl.DateTimeFormat('ja-JP', {
     timeZone: 'Asia/Tokyo',
@@ -173,30 +160,86 @@ export function KioskView({
             {timeText}
           </p>
         </div>
-        <div
-          className="hero-stats"
-          aria-label="本日の出勤状況"
-          data-cols={showBreakCounter ? '4' : '3'}
-        >
-          <div className="hero-stat">
-            <span className="hero-stat-label">出勤中</span>
-            <span className="hero-stat-value">{counts.working}</span>
+      </div>
+
+      <div className="card staff-tags-panel" role="region" aria-label="スタッフ打刻タグ">
+        <div className="toolbar">
+          <div className="filter-chips" role="group" aria-label="職種で絞り込み">
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={roleFilter === 'all'}
+              onClick={() => setRoleFilter('all')}
+            >
+              すべて ({staff.length})
+            </button>
+            {STAFF_ROLES.map((role) => (
+              <button
+                key={role}
+                type="button"
+                className="chip"
+                aria-pressed={roleFilter === role}
+                onClick={() => setRoleFilter(role)}
+              >
+                {STAFF_ROLE_LABELS[role]}
+              </button>
+            ))}
           </div>
-          {showBreakCounter ? (
-            <div className="hero-stat">
-              <span className="hero-stat-label">休憩中</span>
-              <span className="hero-stat-value">{counts.on_break}</span>
-            </div>
-          ) : null}
-          <div className="hero-stat">
-            <span className="hero-stat-label">退勤済</span>
-            <span className="hero-stat-value">{counts.clocked_out}</span>
-          </div>
-          <div className="hero-stat">
-            <span className="hero-stat-label">未出勤/休</span>
-            <span className="hero-stat-value">{counts.not_started}</span>
-          </div>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void onRefresh()}>
+            最新状態に更新
+          </button>
         </div>
+
+        <div className="status-legend" role="group" aria-label="枠の色と状態">
+          <span className="status-legend-item">
+            <span className="status-legend-swatch" data-status="working" aria-hidden="true" />
+            出勤中
+          </span>
+          {showBreakLegend ? (
+            <span className="status-legend-item">
+              <span className="status-legend-swatch" data-status="on_break" aria-hidden="true" />
+              休憩中
+            </span>
+          ) : null}
+          <span className="status-legend-item">
+            <span className="status-legend-swatch" data-status="clocked_out" aria-hidden="true" />
+            退勤済
+          </span>
+          <span className="status-legend-item">
+            <span className="status-legend-swatch" data-status="not_started" aria-hidden="true" />
+            未出勤
+          </span>
+          <span className="status-legend-item">
+            <span className="status-legend-swatch" data-status="leave" aria-hidden="true" />
+            休暇
+          </span>
+        </div>
+
+        {filteredStaff.length === 0 ? (
+          <div className="empty-state">該当するスタッフが登録されていません。</div>
+        ) : (
+          <div className="staff-tag-list">
+            {filteredStaff.map((member) => {
+              const entry = recordByStaff.get(member.id);
+              const status: WorkStatus = entry?.record.status ?? { kind: 'not_started' };
+              const statusLabel = getStatusBadgeLabel(status);
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  className="staff-tag"
+                  data-status={status.kind}
+                  aria-label={`${member.name}（${STAFF_ROLE_LABELS[member.role]}・${statusLabel}）`}
+                  title={`${STAFF_ROLE_LABELS[member.role]} / ${statusLabel}`}
+                  onClick={() => openStaffModal(member)}
+                >
+                  <span className="staff-tag-name">{member.name}</span>
+                  {member.hasPin ? <span className="staff-tag-pin">PIN</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {settings.qrPunchEnabled ? (
@@ -206,70 +249,6 @@ export function KioskView({
           breakPunchEnabled={settings.breakPunchEnabled}
         />
       ) : null}
-
-      <div className="toolbar">
-        <div className="filter-chips" role="group" aria-label="職種で絞り込み">
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={roleFilter === 'all'}
-            onClick={() => setRoleFilter('all')}
-          >
-            すべて ({staff.length})
-          </button>
-          {STAFF_ROLES.map((role) => (
-            <button
-              key={role}
-              type="button"
-              className="chip"
-              aria-pressed={roleFilter === role}
-              onClick={() => setRoleFilter(role)}
-            >
-              {STAFF_ROLE_LABELS[role]}
-            </button>
-          ))}
-        </div>
-        <button type="button" className="btn btn-outline btn-sm" onClick={() => void onRefresh()}>
-          最新状態に更新
-        </button>
-      </div>
-
-      {filteredStaff.length === 0 ? (
-        <div className="card empty-state">該当するスタッフが登録されていません。</div>
-      ) : (
-        <div className="staff-grid">
-          {filteredStaff.map((member) => {
-            const entry = recordByStaff.get(member.id);
-            const status: WorkStatus = entry?.record.status ?? { kind: 'not_started' };
-            return (
-              <button
-                key={member.id}
-                type="button"
-                className="staff-card"
-                data-status={status.kind}
-                onClick={() => openStaffModal(member)}
-              >
-                <div className="staff-card-top">
-                  <div>
-                    <h2 className="staff-name">{member.name}</h2>
-                    <div className="staff-meta">
-                      <span className="badge badge-role">{STAFF_ROLE_LABELS[member.role]}</span>
-                      <span>{EMPLOYMENT_TYPE_LABELS[member.employmentType]}</span>
-                      {member.hasPin ? <span className="badge badge-pin">PIN保護</span> : null}
-                    </div>
-                  </div>
-                  <span className={`badge badge-${status.kind}`}>
-                    {getStatusBadgeLabel(status)}
-                  </span>
-                </div>
-                <div className="staff-time-row">
-                  <span>{getTimeSummaryText(status)}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       <ModalDialog
         open={selectedStaff !== null}
