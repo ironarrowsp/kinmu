@@ -84,6 +84,16 @@ function ClinicDashboardApp() {
 
   useEffect(() => initFormValidationAria(), []);
 
+  const didMountTabRef = useRef(false);
+
+  useEffect(() => {
+    if (!didMountTabRef.current) {
+      didMountTabRef.current = true;
+      return;
+    }
+    window.scrollTo(0, 0);
+  }, [activeTab]);
+
   const handleSelectTab = (tab: TabKey): void => {
     const navItem = NAV_ITEMS.find((item) => item.key === tab);
     if (navItem?.protected && bootstrap?.settings.adminPinEnabled && !unlockedAdminPin) {

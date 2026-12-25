@@ -137,6 +137,7 @@ export function SettingsView({
   const [adminPinMode, setAdminPinMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newAdminPin, setNewAdminPin] = useState('');
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
@@ -316,6 +317,7 @@ export function SettingsView({
 
     setSavingSettings(true);
     setSettingsError(null);
+    setSavedNotice(null);
     try {
       const adminPinAction =
         adminPinMode === 'set'
@@ -391,6 +393,13 @@ export function SettingsView({
       setConnResult(null);
       setNotifTestResult(null);
       await onDataChanged();
+      const savedTime = new Intl.DateTimeFormat('ja-JP', {
+        timeZone: 'Asia/Tokyo',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date());
+      setSavedNotice(`医院設定を保存しました（${savedTime}）`);
       onNotify('医院設定を保存しました。', 'success');
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -491,469 +500,99 @@ export function SettingsView({
           </div>
         </div>
 
-        <form onSubmit={(event) => void handleSettingsSubmit(event)}>
-          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
-            <div className="field">
-              <label htmlFor="set-clinic-name">医院名</label>
-              <input
-                id="set-clinic-name"
-                type="text"
-                required
-                maxLength={80}
-                value={clinicName}
-                onChange={(event) => setClinicName(event.target.value)}
-                data-error="set-clinic-err"
-              />
-              <div id="set-clinic-err" className="error-msg">
-                <span role="img" aria-label="エラー">
-                  !
+        <form
+          onChange={() => {
+            if (savedNotice) setSavedNotice(null);
+          }}
+          onSubmit={(event) => void handleSettingsSubmit(event)}
+        >
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">1. 医院基本情報・診療時間</legend>
+            <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+              <div className="field">
+                <label htmlFor="set-clinic-name">医院名</label>
+                <input
+                  id="set-clinic-name"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={clinicName}
+                  onChange={(event) => setClinicName(event.target.value)}
+                  data-error="set-clinic-err"
+                />
+                <div id="set-clinic-err" className="error-msg">
+                  <span role="img" aria-label="エラー">
+                    !
+                  </span>
+                  医院名を入力してください。
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="set-ot">法定外残業の基準（分/日）</label>
+                <span id="set-ot-hint" className="hint">
+                  通常は480分（8時間）
                 </span>
-                医院名を入力してください。
+                <input
+                  id="set-ot"
+                  type="number"
+                  required
+                  min={240}
+                  max={720}
+                  value={overtimeThreshold}
+                  onChange={(event) => setOvertimeThreshold(event.target.value)}
+                  aria-describedby="set-ot-hint"
+                />
               </div>
             </div>
-            <div className="field">
-              <label htmlFor="set-ot">法定外残業の基準（分/日）</label>
-              <span id="set-ot-hint" className="hint">
-                通常は480分（8時間）
-              </span>
-              <input
-                id="set-ot"
-                type="number"
-                required
-                min={240}
-                max={720}
-                value={overtimeThreshold}
-                onChange={(event) => setOvertimeThreshold(event.target.value)}
-                aria-describedby="set-ot-hint"
-              />
-            </div>
-          </div>
 
-          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
-            <div className="field">
-              <label htmlFor="set-am-start">午前診 開始</label>
-              <input
-                id="set-am-start"
-                type="time"
-                required
-                value={morningStart}
-                onChange={(event) => setMorningStart(event.target.value)}
-              />
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="set-am-start">午前診 開始</label>
+                <input
+                  id="set-am-start"
+                  type="time"
+                  required
+                  value={morningStart}
+                  onChange={(event) => setMorningStart(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-am-end">午前診 終了</label>
+                <input
+                  id="set-am-end"
+                  type="time"
+                  required
+                  value={morningEnd}
+                  onChange={(event) => setMorningEnd(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-pm-start">午後診 開始</label>
+                <input
+                  id="set-pm-start"
+                  type="time"
+                  required
+                  value={afternoonStart}
+                  onChange={(event) => setAfternoonStart(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-pm-end">午後診 終了</label>
+                <input
+                  id="set-pm-end"
+                  type="time"
+                  required
+                  value={afternoonEnd}
+                  onChange={(event) => setAfternoonEnd(event.target.value)}
+                />
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="set-am-end">午前診 終了</label>
-              <input
-                id="set-am-end"
-                type="time"
-                required
-                value={morningEnd}
-                onChange={(event) => setMorningEnd(event.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-pm-start">午後診 開始</label>
-              <input
-                id="set-pm-start"
-                type="time"
-                required
-                value={afternoonStart}
-                onChange={(event) => setAfternoonStart(event.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-pm-end">午後診 終了</label>
-              <input
-                id="set-pm-end"
-                type="time"
-                required
-                value={afternoonEnd}
-                onChange={(event) => setAfternoonEnd(event.target.value)}
-              />
-            </div>
-          </div>
+          </fieldset>
 
-          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
-            <div className="field">
-              <label htmlFor="set-notice-days">有給休暇の事前通告日数（日）</label>
-              <span id="set-notice-hint" className="hint">
-                デフォルトは30日前まで
-              </span>
-              <input
-                id="set-notice-days"
-                type="number"
-                required
-                min={0}
-                max={180}
-                value={paidLeaveNoticeDays}
-                onChange={(event) => setPaidLeaveNoticeDays(event.target.value)}
-                aria-describedby="set-notice-hint"
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-min-staff">1日あたり最低出勤スタッフ総数</label>
-              <span id="set-min-staff-hint" className="hint">
-                下回ると有給申請時に警告を表示
-              </span>
-              <input
-                id="set-min-staff"
-                type="number"
-                required
-                min={0}
-                max={100}
-                value={minStaffPerDay}
-                onChange={(event) => setMinStaffPerDay(event.target.value)}
-                aria-describedby="set-min-staff-hint"
-              />
-            </div>
-          </div>
-
-          <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
-            <div className="field">
-              <label htmlFor="set-min-dentist">最低 歯科医師（名）</label>
-              <input
-                id="set-min-dentist"
-                type="number"
-                required
-                min={0}
-                max={50}
-                value={minRoleDentist}
-                onChange={(event) => setMinRoleDentist(event.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-min-hygienist">最低 歯科衛生士（名）</label>
-              <input
-                id="set-min-hygienist"
-                type="number"
-                required
-                min={0}
-                max={50}
-                value={minRoleHygienist}
-                onChange={(event) => setMinRoleHygienist(event.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-min-assistant">最低 歯科助手（名）</label>
-              <input
-                id="set-min-assistant"
-                type="number"
-                required
-                min={0}
-                max={50}
-                value={minRoleAssistant}
-                onChange={(event) => setMinRoleAssistant(event.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="set-min-receptionist">最低 受付・事務（名）</label>
-              <input
-                id="set-min-receptionist"
-                type="number"
-                required
-                min={0}
-                max={50}
-                value={minRoleReceptionist}
-                onChange={(event) => setMinRoleReceptionist(event.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
-            <div className="field" style={{ flex: 1, minWidth: '240px' }}>
-              <label htmlFor="set-res-mode">予約管理アプリ連携モード</label>
-              <select
-                id="set-res-mode"
-                value={reservationMode}
-                onChange={(event) => setReservationMode(event.target.value as ReservationMode)}
-              >
-                {RESERVATION_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {RESERVATION_MODE_LABELS[mode]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {reservationMode === 'http' ? (
-              <>
-                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
-                  <label htmlFor="set-res-url">外部予約API URL</label>
-                  <span className="hint">
-                    例: http://localhost:4000/api/appointments
-                  </span>
-                  <input
-                    id="set-res-url"
-                    type="url"
-                    value={reservationApiUrl}
-                    onChange={(event) => setReservationApiUrl(event.target.value)}
-                    placeholder="http://localhost:4000/api/appointments"
-                  />
-                </div>
-                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
-                  <label htmlFor="set-res-block-url">予約不可（ブロック）通知API URL</label>
-                  <span className="hint">
-                    承認時に POST block / 取消時に POST unblock を送信
-                  </span>
-                  <input
-                    id="set-res-block-url"
-                    type="url"
-                    value={reservationBlockApiUrl}
-                    onChange={(event) => setReservationBlockApiUrl(event.target.value)}
-                    placeholder="http://localhost:4000/api/staff-blocks"
-                  />
-                </div>
-                <div className="field" style={{ minWidth: '200px' }}>
-                  <label htmlFor="set-res-tok-mode">
-                    認証トークン（現在: {settings.reservationApiHasToken ? '設定済' : '未設定'}）
-                  </label>
-                  <select
-                    id="set-res-tok-mode"
-                    value={reservationTokenMode}
-                    onChange={(event) =>
-                      setReservationTokenMode(event.target.value as 'keep' | 'set' | 'clear')
-                    }
-                  >
-                    <option value="keep">現在の設定を維持</option>
-                    <option value="set">新しいトークンを設定</option>
-                    <option value="clear">トークンを解除</option>
-                  </select>
-                </div>
-                {reservationTokenMode === 'set' ? (
-                  <div className="field" style={{ minWidth: '200px' }}>
-                    <label htmlFor="set-res-tok">Bearer トークン</label>
-                    <input
-                      id="set-res-tok"
-                      type="password"
-                      value={newReservationToken}
-                      onChange={(event) => setNewReservationToken(event.target.value)}
-                      placeholder="APIトークン"
-                    />
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-
-          <div className="action-group" style={{ marginBottom: '1rem' }}>
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={testingConn}
-              onClick={async () => {
-                setTestingConn(true);
-                setConnResult(null);
-                try {
-                  const res = await testReservationConnectionApi(adminPin);
-                  setConnResult({ ok: res.ok, message: res.message });
-                } catch (error) {
-                  if (error instanceof ApiError && error.status === 401) {
-                    onUnauthorized();
-                    return;
-                  }
-                  setConnResult({
-                    ok: false,
-                    message: error instanceof Error ? error.message : '接続テストに失敗しました。',
-                  });
-                } finally {
-                  setTestingConn(false);
-                }
-              }}
-            >
-              {testingConn ? 'テスト中...' : '予約連携を接続テスト'}
-            </button>
-            <span className="hint">設定を変更した場合は先に保存してからテストしてください。</span>
-          </div>
-
-          {connResult ? (
-            <div
-              className={connResult.ok ? 'inline-success' : 'inline-alert'}
-              role="status"
-              style={{ marginBottom: '1rem' }}
-            >
-              {connResult.message}
-            </div>
-          ) : null}
-
-          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
-            <div className="field" style={{ flex: 1, minWidth: '240px' }}>
-              <label htmlFor="set-notif-mode">有給承認のLINE / Slack 通知連携</label>
-              <select
-                id="set-notif-mode"
-                value={approvalChannelMode}
-                onChange={(event) =>
-                  setApprovalChannelMode(event.target.value as ApprovalChannelMode)
-                }
-              >
-                {APPROVAL_CHANNEL_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {APPROVAL_CHANNEL_LABELS[mode]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {approvalChannelMode === 'slack' ? (
-              <>
-                <div className="field" style={{ flex: 2, minWidth: '260px' }}>
-                  <label htmlFor="set-slack-url">Slack Incoming Webhook URL</label>
-                  <input
-                    id="set-slack-url"
-                    type="url"
-                    value={slackWebhookUrl}
-                    onChange={(event) => setSlackWebhookUrl(event.target.value)}
-                    placeholder="https://hooks.slack.com/services/..."
-                  />
-                </div>
-                <div className="field" style={{ minWidth: '200px' }}>
-                  <label htmlFor="set-slack-sec-mode">
-                    Signing Secret（現在: {settings.slackHasSigningSecret ? '設定済' : '未設定'}）
-                  </label>
-                  <select
-                    id="set-slack-sec-mode"
-                    value={slackSecretMode}
-                    onChange={(event) =>
-                      setSlackSecretMode(event.target.value as 'keep' | 'set' | 'clear')
-                    }
-                  >
-                    <option value="keep">現在の設定を維持</option>
-                    <option value="set">新しい値を設定</option>
-                    <option value="clear">解除</option>
-                  </select>
-                </div>
-                {slackSecretMode === 'set' ? (
-                  <div className="field" style={{ minWidth: '200px' }}>
-                    <label htmlFor="set-slack-sec">Signing Secret</label>
-                    <input
-                      id="set-slack-sec"
-                      type="password"
-                      value={newSlackSecret}
-                      onChange={(event) => setNewSlackSecret(event.target.value)}
-                    />
-                  </div>
-                ) : null}
-                <div className="hint" style={{ width: '100%' }}>
-                  Slack Interactivity Request URL:{' '}
-                  <code>{`${window.location.origin}/api/webhooks/slack/actions`}</code>
-                </div>
-              </>
-            ) : null}
-
-            {approvalChannelMode === 'line' ? (
-              <>
-                <div className="field" style={{ flex: 1, minWidth: '220px' }}>
-                  <label htmlFor="set-line-target">通知先ID（User / Group ID）</label>
-                  <input
-                    id="set-line-target"
-                    type="text"
-                    value={lineTargetId}
-                    onChange={(event) => setLineTargetId(event.target.value)}
-                    placeholder="Uxxxx / Cxxxx"
-                  />
-                </div>
-                <div className="field" style={{ minWidth: '210px' }}>
-                  <label htmlFor="set-line-tok-mode">
-                    Channel Access Token（{settings.lineHasChannelAccessToken ? '設定済' : '未設定'}）
-                  </label>
-                  <select
-                    id="set-line-tok-mode"
-                    value={lineTokenMode}
-                    onChange={(event) =>
-                      setLineTokenMode(event.target.value as 'keep' | 'set' | 'clear')
-                    }
-                  >
-                    <option value="keep">現在の設定を維持</option>
-                    <option value="set">新しい値を設定</option>
-                    <option value="clear">解除</option>
-                  </select>
-                </div>
-                {lineTokenMode === 'set' ? (
-                  <div className="field" style={{ minWidth: '210px' }}>
-                    <label htmlFor="set-line-tok">Channel Access Token</label>
-                    <input
-                      id="set-line-tok"
-                      type="password"
-                      value={newLineToken}
-                      onChange={(event) => setNewLineToken(event.target.value)}
-                    />
-                  </div>
-                ) : null}
-                <div className="field" style={{ minWidth: '200px' }}>
-                  <label htmlFor="set-line-sec-mode">
-                    Channel Secret（{settings.lineHasChannelSecret ? '設定済' : '未設定'}）
-                  </label>
-                  <select
-                    id="set-line-sec-mode"
-                    value={lineSecretMode}
-                    onChange={(event) =>
-                      setLineSecretMode(event.target.value as 'keep' | 'set' | 'clear')
-                    }
-                  >
-                    <option value="keep">現在の設定を維持</option>
-                    <option value="set">新しい値を設定</option>
-                    <option value="clear">解除</option>
-                  </select>
-                </div>
-                {lineSecretMode === 'set' ? (
-                  <div className="field" style={{ minWidth: '200px' }}>
-                    <label htmlFor="set-line-sec">Channel Secret</label>
-                    <input
-                      id="set-line-sec"
-                      type="password"
-                      value={newLineSecret}
-                      onChange={(event) => setNewLineSecret(event.target.value)}
-                    />
-                  </div>
-                ) : null}
-                <div className="hint" style={{ width: '100%' }}>
-                  LINE Messaging API Webhook URL:{' '}
-                  <code>{`${window.location.origin}/api/webhooks/line`}</code>
-                </div>
-              </>
-            ) : null}
-          </div>
-
-          <div className="action-group" style={{ marginBottom: '1rem' }}>
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={testingNotif}
-              onClick={async () => {
-                setTestingNotif(true);
-                setNotifTestResult(null);
-                try {
-                  const res = await testApprovalNotificationApi(adminPin);
-                  setNotifTestResult({ ok: res.ok, message: res.message });
-                } catch (error) {
-                  if (error instanceof ApiError && error.status === 401) {
-                    onUnauthorized();
-                    return;
-                  }
-                  setNotifTestResult({
-                    ok: false,
-                    message: error instanceof Error ? error.message : 'テスト通知に失敗しました。',
-                  });
-                } finally {
-                  setTestingNotif(false);
-                }
-              }}
-            >
-              {testingNotif ? '送信中...' : 'テスト通知を送信'}
-            </button>
-            <span className="hint">LINE / Slack 準備前は「テスト通知」モードのまま承認フローを確認できます。</span>
-          </div>
-
-          {notifTestResult ? (
-            <div
-              className={notifTestResult.ok ? 'inline-success' : 'inline-alert'}
-              role="status"
-              style={{ marginBottom: '1rem' }}
-            >
-              {notifTestResult.message}
-            </div>
-          ) : null}
-
-          <div className="status-box" style={{ marginBottom: '1rem', alignItems: 'flex-start' }}>
-            <div className="field" style={{ width: '100%' }}>
-              <label htmlFor="set-punch-mode">打刻設定（打刻モード）</label>
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">2. 打刻設定・動的QRコード</legend>
+            <div className="field" style={{ marginBottom: '0.75rem' }}>
+              <label htmlFor="set-punch-mode">打刻モード</label>
               <span className="hint">
                 「出勤・退勤のみ」にすると、打刻画面・スマホQR画面から休憩ボタンを非表示にし、休憩不足アラートも出しません。
               </span>
@@ -966,19 +605,17 @@ export function SettingsView({
                 <option value="clock_only">出勤・退勤の打刻のみ（休憩を含まない）</option>
               </select>
             </div>
-            <div style={{ width: '100%' }}>
-              <label className="toggle-label">
-                <input
-                  type="checkbox"
-                  checked={qrPunchEnabled}
-                  onChange={(event) => setQrPunchEnabled(event.target.checked)}
-                />
-                動的QRコード打刻を有効にする（個人スマホのカメラで読み取り打刻）
-              </label>
-            </div>
+            <label className="toggle-label">
+              <input
+                type="checkbox"
+                checked={qrPunchEnabled}
+                onChange={(event) => setQrPunchEnabled(event.target.checked)}
+              />
+              動的QRコード打刻を有効にする（個人スマホのカメラで読み取り打刻）
+            </label>
             {qrPunchEnabled ? (
-              <>
-                <div className="field" style={{ minWidth: '180px' }}>
+              <div className="form-grid" style={{ marginTop: '0.75rem' }}>
+                <div className="field">
                   <label htmlFor="set-qr-ttl">QRコード更新間隔（秒）</label>
                   <span className="hint">15〜300秒（標準60秒）</span>
                   <input
@@ -991,7 +628,7 @@ export function SettingsView({
                     onChange={(event) => setQrTokenTtlSeconds(event.target.value)}
                   />
                 </div>
-                <div className="field" style={{ flex: 2, minWidth: '240px' }}>
+                <div className="field">
                   <label htmlFor="set-qr-base">スマホ接続用ベースURL（任意）</label>
                   <span className="hint">例: http://192.168.1.50:3001（空欄時はアクセス元URL）</span>
                   <input
@@ -1002,54 +639,445 @@ export function SettingsView({
                     placeholder="http://192.168.1.50:3001"
                   />
                 </div>
-              </>
-            ) : null}
-          </div>
-
-          <div className="status-box" style={{ marginBottom: '1rem' }}>
-            <div className="field" style={{ flex: 1, minWidth: '220px' }}>
-              <label htmlFor="set-admin-pin-mode">
-                管理者PINロック（現在: {settings.adminPinEnabled ? '有効' : '未設定'}）
-              </label>
-              <span className="hint">
-                有効にすると、打刻以外のタブ（勤怠一覧・集計・設定）が4桁PINで保護されます。
-              </span>
-              <select
-                id="set-admin-pin-mode"
-                value={adminPinMode}
-                onChange={(event) =>
-                  setAdminPinMode(event.target.value as 'keep' | 'set' | 'clear')
-                }
-              >
-                <option value="keep">現在の設定を維持</option>
-                <option value="set">新しい4桁PINを設定</option>
-                <option value="clear">PINロックを解除</option>
-              </select>
-            </div>
-            {adminPinMode === 'set' ? (
-              <div className="field" style={{ minWidth: '180px' }}>
-                <label htmlFor="set-admin-pin">新しい管理者PIN</label>
-                <input
-                  id="set-admin-pin"
-                  type="password"
-                  inputMode="numeric"
-                  pattern="\d{4}"
-                  maxLength={4}
-                  required
-                  value={newAdminPin}
-                  onChange={(event) => setNewAdminPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="例: 2468"
-                  data-error="set-admin-pin-err"
-                />
-                <div id="set-admin-pin-err" className="error-msg">
-                  <span role="img" aria-label="エラー">
-                    !
-                  </span>
-                  4桁の数字を入力してください。
-                </div>
               </div>
             ) : null}
-          </div>
+          </fieldset>
+
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">3. 有給休暇・最低出勤人員基準</legend>
+            <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+              <div className="field">
+                <label htmlFor="set-notice-days">有給休暇の事前通告日数（日）</label>
+                <span id="set-notice-hint" className="hint">
+                  デフォルトは30日前まで
+                </span>
+                <input
+                  id="set-notice-days"
+                  type="number"
+                  required
+                  min={0}
+                  max={180}
+                  value={paidLeaveNoticeDays}
+                  onChange={(event) => setPaidLeaveNoticeDays(event.target.value)}
+                  aria-describedby="set-notice-hint"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-min-staff">1日あたり最低出勤スタッフ総数</label>
+                <span id="set-min-staff-hint" className="hint">
+                  下回ると有給申請時に警告を表示
+                </span>
+                <input
+                  id="set-min-staff"
+                  type="number"
+                  required
+                  min={0}
+                  max={100}
+                  value={minStaffPerDay}
+                  onChange={(event) => setMinStaffPerDay(event.target.value)}
+                  aria-describedby="set-min-staff-hint"
+                />
+              </div>
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="set-min-dentist">最低 歯科医師（名）</label>
+                <input
+                  id="set-min-dentist"
+                  type="number"
+                  required
+                  min={0}
+                  max={50}
+                  value={minRoleDentist}
+                  onChange={(event) => setMinRoleDentist(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-min-hygienist">最低 歯科衛生士（名）</label>
+                <input
+                  id="set-min-hygienist"
+                  type="number"
+                  required
+                  min={0}
+                  max={50}
+                  value={minRoleHygienist}
+                  onChange={(event) => setMinRoleHygienist(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-min-assistant">最低 歯科助手（名）</label>
+                <input
+                  id="set-min-assistant"
+                  type="number"
+                  required
+                  min={0}
+                  max={50}
+                  value={minRoleAssistant}
+                  onChange={(event) => setMinRoleAssistant(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="set-min-receptionist">最低 受付・事務（名）</label>
+                <input
+                  id="set-min-receptionist"
+                  type="number"
+                  required
+                  min={0}
+                  max={50}
+                  value={minRoleReceptionist}
+                  onChange={(event) => setMinRoleReceptionist(event.target.value)}
+                />
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">4. 予約管理アプリ連携</legend>
+            <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+              <div className="field">
+                <label htmlFor="set-res-mode">連携モード</label>
+                <select
+                  id="set-res-mode"
+                  value={reservationMode}
+                  onChange={(event) => setReservationMode(event.target.value as ReservationMode)}
+                >
+                  {RESERVATION_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {RESERVATION_MODE_LABELS[mode]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {reservationMode === 'http' ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="set-res-url">外部予約API URL</label>
+                    <span className="hint">
+                      例: http://localhost:4000/api/appointments
+                    </span>
+                    <input
+                      id="set-res-url"
+                      type="url"
+                      value={reservationApiUrl}
+                      onChange={(event) => setReservationApiUrl(event.target.value)}
+                      placeholder="http://localhost:4000/api/appointments"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-res-block-url">予約不可（ブロック）通知API URL</label>
+                    <span className="hint">
+                      承認時に POST block / 取消時に POST unblock を送信
+                    </span>
+                    <input
+                      id="set-res-block-url"
+                      type="url"
+                      value={reservationBlockApiUrl}
+                      onChange={(event) => setReservationBlockApiUrl(event.target.value)}
+                      placeholder="http://localhost:4000/api/staff-blocks"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-res-tok-mode">
+                      認証トークン（現在: {settings.reservationApiHasToken ? '設定済' : '未設定'}）
+                    </label>
+                    <select
+                      id="set-res-tok-mode"
+                      value={reservationTokenMode}
+                      onChange={(event) =>
+                        setReservationTokenMode(event.target.value as 'keep' | 'set' | 'clear')
+                      }
+                    >
+                      <option value="keep">現在の設定を維持</option>
+                      <option value="set">新しいトークンを設定</option>
+                      <option value="clear">トークンを解除</option>
+                    </select>
+                  </div>
+                  {reservationTokenMode === 'set' ? (
+                    <div className="field">
+                      <label htmlFor="set-res-tok">Bearer トークン</label>
+                      <input
+                        id="set-res-tok"
+                        type="password"
+                        value={newReservationToken}
+                        onChange={(event) => setNewReservationToken(event.target.value)}
+                        placeholder="APIトークン"
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+
+            <div className="action-group">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={testingConn}
+                onClick={async () => {
+                  setTestingConn(true);
+                  setConnResult(null);
+                  try {
+                    const res = await testReservationConnectionApi(adminPin);
+                    setConnResult({ ok: res.ok, message: res.message });
+                  } catch (error) {
+                    if (error instanceof ApiError && error.status === 401) {
+                      onUnauthorized();
+                      return;
+                    }
+                    setConnResult({
+                      ok: false,
+                      message: error instanceof Error ? error.message : '接続テストに失敗しました。',
+                    });
+                  } finally {
+                    setTestingConn(false);
+                  }
+                }}
+              >
+                {testingConn ? 'テスト中...' : '予約連携を接続テスト'}
+              </button>
+              <span className="hint">設定を変更した場合は先に保存してからテストしてください。</span>
+            </div>
+
+            {connResult ? (
+              <div
+                className={connResult.ok ? 'inline-success' : 'inline-alert'}
+                role="status"
+                style={{ marginTop: '0.75rem' }}
+              >
+                {connResult.message}
+              </div>
+            ) : null}
+          </fieldset>
+
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">5. LINE / Slack 承認通知連携</legend>
+            <div className="form-grid" style={{ marginBottom: '0.9rem' }}>
+              <div className="field">
+                <label htmlFor="set-notif-mode">通知チャネル</label>
+                <select
+                  id="set-notif-mode"
+                  value={approvalChannelMode}
+                  onChange={(event) =>
+                    setApprovalChannelMode(event.target.value as ApprovalChannelMode)
+                  }
+                >
+                  {APPROVAL_CHANNEL_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {APPROVAL_CHANNEL_LABELS[mode]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {approvalChannelMode === 'slack' ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="set-slack-url">Slack Incoming Webhook URL</label>
+                    <input
+                      id="set-slack-url"
+                      type="url"
+                      value={slackWebhookUrl}
+                      onChange={(event) => setSlackWebhookUrl(event.target.value)}
+                      placeholder="https://hooks.slack.com/services/..."
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-slack-sec-mode">
+                      Signing Secret（現在: {settings.slackHasSigningSecret ? '設定済' : '未設定'}）
+                    </label>
+                    <select
+                      id="set-slack-sec-mode"
+                      value={slackSecretMode}
+                      onChange={(event) =>
+                        setSlackSecretMode(event.target.value as 'keep' | 'set' | 'clear')
+                      }
+                    >
+                      <option value="keep">現在の設定を維持</option>
+                      <option value="set">新しい値を設定</option>
+                      <option value="clear">解除</option>
+                    </select>
+                  </div>
+                  {slackSecretMode === 'set' ? (
+                    <div className="field">
+                      <label htmlFor="set-slack-sec">Signing Secret</label>
+                      <input
+                        id="set-slack-sec"
+                        type="password"
+                        value={newSlackSecret}
+                        onChange={(event) => setNewSlackSecret(event.target.value)}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="hint" style={{ gridColumn: '1 / -1' }}>
+                    Slack Interactivity Request URL:{' '}
+                    <code>{`${window.location.origin}/api/webhooks/slack/actions`}</code>
+                  </div>
+                </>
+              ) : null}
+
+              {approvalChannelMode === 'line' ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="set-line-target">通知先ID（User / Group ID）</label>
+                    <input
+                      id="set-line-target"
+                      type="text"
+                      value={lineTargetId}
+                      onChange={(event) => setLineTargetId(event.target.value)}
+                      placeholder="Uxxxx / Cxxxx"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-line-tok-mode">
+                      Channel Access Token（{settings.lineHasChannelAccessToken ? '設定済' : '未設定'}）
+                    </label>
+                    <select
+                      id="set-line-tok-mode"
+                      value={lineTokenMode}
+                      onChange={(event) =>
+                        setLineTokenMode(event.target.value as 'keep' | 'set' | 'clear')
+                      }
+                    >
+                      <option value="keep">現在の設定を維持</option>
+                      <option value="set">新しい値を設定</option>
+                      <option value="clear">解除</option>
+                    </select>
+                  </div>
+                  {lineTokenMode === 'set' ? (
+                    <div className="field">
+                      <label htmlFor="set-line-tok">Channel Access Token</label>
+                      <input
+                        id="set-line-tok"
+                        type="password"
+                        value={newLineToken}
+                        onChange={(event) => setNewLineToken(event.target.value)}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="field">
+                    <label htmlFor="set-line-sec-mode">
+                      Channel Secret（{settings.lineHasChannelSecret ? '設定済' : '未設定'}）
+                    </label>
+                    <select
+                      id="set-line-sec-mode"
+                      value={lineSecretMode}
+                      onChange={(event) =>
+                        setLineSecretMode(event.target.value as 'keep' | 'set' | 'clear')
+                      }
+                    >
+                      <option value="keep">現在の設定を維持</option>
+                      <option value="set">新しい値を設定</option>
+                      <option value="clear">解除</option>
+                    </select>
+                  </div>
+                  {lineSecretMode === 'set' ? (
+                    <div className="field">
+                      <label htmlFor="set-line-sec">Channel Secret</label>
+                      <input
+                        id="set-line-sec"
+                        type="password"
+                        value={newLineSecret}
+                        onChange={(event) => setNewLineSecret(event.target.value)}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="hint" style={{ gridColumn: '1 / -1' }}>
+                    LINE Messaging API Webhook URL:{' '}
+                    <code>{`${window.location.origin}/api/webhooks/line`}</code>
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            <div className="action-group">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={testingNotif}
+                onClick={async () => {
+                  setTestingNotif(true);
+                  setNotifTestResult(null);
+                  try {
+                    const res = await testApprovalNotificationApi(adminPin);
+                    setNotifTestResult({ ok: res.ok, message: res.message });
+                  } catch (error) {
+                    if (error instanceof ApiError && error.status === 401) {
+                      onUnauthorized();
+                      return;
+                    }
+                    setNotifTestResult({
+                      ok: false,
+                      message: error instanceof Error ? error.message : 'テスト通知に失敗しました。',
+                    });
+                  } finally {
+                    setTestingNotif(false);
+                  }
+                }}
+              >
+                {testingNotif ? '送信中...' : 'テスト通知を送信'}
+              </button>
+              <span className="hint">LINE / Slack 準備前は「テスト通知」モードのまま承認フローを確認できます。</span>
+            </div>
+
+            {notifTestResult ? (
+              <div
+                className={notifTestResult.ok ? 'inline-success' : 'inline-alert'}
+                role="status"
+                style={{ marginTop: '0.75rem' }}
+              >
+                {notifTestResult.message}
+              </div>
+            ) : null}
+          </fieldset>
+
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">6. 管理者PINロック</legend>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="set-admin-pin-mode">
+                  管理者PINロック（現在: {settings.adminPinEnabled ? '有効' : '未設定'}）
+                </label>
+                <span className="hint">
+                  有効にすると、打刻以外のタブ（勤怠一覧・集計・設定）が4桁PINで保護されます。
+                </span>
+                <select
+                  id="set-admin-pin-mode"
+                  value={adminPinMode}
+                  onChange={(event) =>
+                    setAdminPinMode(event.target.value as 'keep' | 'set' | 'clear')
+                  }
+                >
+                  <option value="keep">現在の設定を維持</option>
+                  <option value="set">新しい4桁PINを設定</option>
+                  <option value="clear">PINロックを解除</option>
+                </select>
+              </div>
+              {adminPinMode === 'set' ? (
+                <div className="field">
+                  <label htmlFor="set-admin-pin">新しい管理者PIN</label>
+                  <input
+                    id="set-admin-pin"
+                    type="password"
+                    inputMode="numeric"
+                    pattern="\d{4}"
+                    maxLength={4}
+                    required
+                    value={newAdminPin}
+                    onChange={(event) => setNewAdminPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="例: 2468"
+                    data-error="set-admin-pin-err"
+                  />
+                  <div id="set-admin-pin-err" className="error-msg">
+                    <span role="img" aria-label="エラー">
+                      !
+                    </span>
+                    4桁の数字を入力してください。
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </fieldset>
 
           {settingsError ? (
             <div className="inline-alert" role="alert" style={{ marginBottom: '0.75rem' }}>
@@ -1057,9 +1085,18 @@ export function SettingsView({
             </div>
           ) : null}
 
-          <button type="submit" className="btn btn-primary" disabled={savingSettings}>
-            {savingSettings ? '保存中...' : '医院設定を保存'}
-          </button>
+          <div className="settings-save-bar">
+            <button type="submit" className="btn btn-primary" disabled={savingSettings}>
+              {savingSettings ? '保存中...' : '医院設定を保存'}
+            </button>
+            {savedNotice ? (
+              <span className="badge badge-working" role="status">
+                {savedNotice}
+              </span>
+            ) : (
+              <span className="hint">変更内容は保存ボタンを押すと反映されます。</span>
+            )}
+          </div>
         </form>
 
         <details style={{ marginTop: '1.25rem' }}>

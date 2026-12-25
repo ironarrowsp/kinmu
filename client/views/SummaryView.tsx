@@ -190,10 +190,12 @@ export function SummaryView({
                     <div className="hint">{item.staff.staffCode}</div>
                   </th>
                   <td data-label="職種 / 雇用">
-                    <span className="badge badge-role">{STAFF_ROLE_LABELS[item.staff.role]}</span>{' '}
-                    <span className="hint" style={{ display: 'inline' }}>
-                      {EMPLOYMENT_TYPE_LABELS[item.staff.employmentType]}
-                    </span>
+                    <div className="stacked-cell-inline">
+                      <span className="badge badge-role">{STAFF_ROLE_LABELS[item.staff.role]}</span>
+                      <span className="hint" style={{ display: 'inline' }}>
+                        {EMPLOYMENT_TYPE_LABELS[item.staff.employmentType]}
+                      </span>
+                    </div>
                   </td>
                   <td data-label="出勤日数" className="num-cell">
                     {item.workDays}日

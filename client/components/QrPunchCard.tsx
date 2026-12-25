@@ -6,6 +6,7 @@ import type { QrCurrentPayload } from '../../shared/domain/types.ts';
 interface QrPunchCardProps {
   ttlSeconds: number;
   baseUrl: string;
+  breakPunchEnabled: boolean;
 }
 
 function isLocalhostUrl(rawUrl: string): boolean {
@@ -17,7 +18,7 @@ function isLocalhostUrl(rawUrl: string): boolean {
   }
 }
 
-export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
+export function QrPunchCard({ ttlSeconds, baseUrl, breakPunchEnabled }: QrPunchCardProps) {
   const [payload, setPayload] = useState<QrCurrentPayload | null>(null);
   const [expiresAtLocalMs, setExpiresAtLocalMs] = useState<number | null>(null);
   const [imageUrl, setImageUrl] = useState<string>('');
@@ -140,7 +141,8 @@ export function QrPunchCard({ ttlSeconds, baseUrl }: QrPunchCardProps) {
           </span>
         </div>
         <p className="hint" style={{ margin: 0 }}>
-          スタッフ個人のスマホ（iPhone / Android）のカメラで読み取ると、マスク着用のまま非接触で出勤・休憩・退勤を打刻できます。
+          スタッフ個人のスマホ（iPhone / Android）のカメラで読み取ると、マスク着用のまま非接触で
+          {breakPunchEnabled ? '出勤・休憩・退勤' : '出勤・退勤'}を打刻できます。
         </p>
 
         <div className="qr-progress-track" aria-hidden="true">

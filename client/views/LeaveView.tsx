@@ -66,6 +66,11 @@ function formatDateTimeJa(iso: string): string {
   }).format(new Date(Date.parse(iso)));
 }
 
+function formatTargetDateJa(date: IsoDate, currentYear: string): string {
+  const short = formatDateShortJa(date);
+  return date.slice(0, 4) === currentYear ? short : `${date.slice(0, 4)}/${short}`;
+}
+
 function getNotificationChannelShort(channel: 'mock' | 'slack' | 'line'): string {
   if (channel === 'line') return 'LINE';
   if (channel === 'slack') return 'Slack';
@@ -576,36 +581,35 @@ export function LeaveView({
                           }
                         >
                           <th>
-                            <div>{formatDateShortJa(request.targetDate)}</div>
+                            <div>{formatTargetDateJa(request.targetDate, currentYear)}</div>
                             <div className="hint">
                               {member.name}（{STAFF_ROLE_LABELS[member.role]}）
                             </div>
                           </th>
                           <td data-label="種別">{LEAVE_TYPE_LABELS[request.leaveType]}</td>
                           <td data-label="状態">
-                            <span
-                              className={`badge ${
-                                request.status.kind === 'approved'
-                                  ? 'badge-working'
-                                  : request.status.kind === 'pending'
-                                    ? 'badge-warning'
-                                    : request.status.kind === 'rejected'
-                                      ? 'badge-danger'
-                                      : 'badge-leave'
-                              }`}
-                            >
-                              {LEAVE_REQUEST_STATUS_LABELS[request.status.kind]}
-                            </span>
-                            {(request.status.kind === 'approved' ||
-                              request.status.kind === 'rejected') &&
-                            request.status.decisionNote ? (
-                              <div className="hint">メモ: {request.status.decisionNote}</div>
-                            ) : null}
+                            <div className="stacked-cell-value">
+                              <span
+                                className={`badge ${
+                                  request.status.kind === 'approved'
+                                    ? 'badge-working'
+                                    : request.status.kind === 'pending'
+                                      ? 'badge-warning'
+                                      : request.status.kind === 'rejected'
+                                        ? 'badge-danger'
+                                        : 'badge-leave'
+                                }`}
+                              >
+                                {LEAVE_REQUEST_STATUS_LABELS[request.status.kind]}
+                              </span>
+                              {(request.status.kind === 'approved' ||
+                                request.status.kind === 'rejected') &&
+                              request.status.decisionNote ? (
+                                <div className="hint">メモ: {request.status.decisionNote}</div>
+                              ) : null}
+                            </div>
                           </td>
-                          <td
-                            data-label="警告・確認事項"
-                            style={{ whiteSpace: 'normal', maxWidth: '250px' }}
-                          >
+                          <td data-label="警告・確認事項" className="warning-cell">
                             {request.status.kind === 'pending' ? (
                               itemPrecheck.warnings.length > 0 ? (
                                 <LeaveWarningPanel warnings={itemPrecheck.warnings} compact />
@@ -766,7 +770,7 @@ export function LeaveView({
                       <td data-label="利用可能残" className="num-cell">
                         {row.availableBalance}日
                       </td>
-                      <td data-label="取得済" className="num-cell">
+                      <td data-label={`${currentYear}年 取得済`} className="num-cell">
                         {row.usedDaysInYear}日
                       </td>
                       <td data-label="年5日義務 残り" className="num-cell">

@@ -200,7 +200,11 @@ export function KioskView({
       </div>
 
       {settings.qrPunchEnabled ? (
-        <QrPunchCard ttlSeconds={settings.qrTokenTtlSeconds} baseUrl={settings.qrBaseUrl} />
+        <QrPunchCard
+          ttlSeconds={settings.qrTokenTtlSeconds}
+          baseUrl={settings.qrBaseUrl}
+          breakPunchEnabled={settings.breakPunchEnabled}
+        />
       ) : null}
 
       <div className="toolbar">
@@ -281,7 +285,7 @@ export function KioskView({
                   {getStatusBadgeLabel(selectedStatus)}
                 </span>
               </div>
-              <div style={{ textAlign: 'right' }}>
+              <div className="status-box-end">
                 <div className="hint">本日の記録</div>
                 <strong>{getTimeSummaryText(selectedStatus)}</strong>
               </div>
