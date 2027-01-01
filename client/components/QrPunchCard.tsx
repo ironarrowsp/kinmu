@@ -18,6 +18,16 @@ function isLocalhostUrl(rawUrl: string): boolean {
   }
 }
 
+function formatRemainingDuration(totalSeconds: number): string {
+  const safeSec = Math.max(0, Math.floor(totalSeconds));
+  if (safeSec < 60) {
+    return `${safeSec}秒`;
+  }
+  const minutes = Math.floor(safeSec / 60);
+  const seconds = safeSec % 60;
+  return `${minutes}分${String(seconds).padStart(2, '0')}秒`;
+}
+
 export function QrPunchCard({ ttlSeconds, baseUrl, breakPunchEnabled }: QrPunchCardProps) {
   const [payload, setPayload] = useState<QrCurrentPayload | null>(null);
   const [expiresAtLocalMs, setExpiresAtLocalMs] = useState<number | null>(null);
@@ -137,7 +147,7 @@ export function QrPunchCard({ ttlSeconds, baseUrl, breakPunchEnabled }: QrPunchC
         <div className="qr-header-row">
           <h2 className="qr-title">スマホ動的QR打刻</h2>
           <span className={`badge ${isPaused ? 'badge-leave' : 'badge-working'}`}>
-            {isPaused ? '自動更新を一時停止中' : `残り ${remainingSec}秒で自動更新`}
+            {isPaused ? '自動更新を一時停止中' : `残り ${formatRemainingDuration(remainingSec)}で自動更新`}
           </span>
         </div>
         <p className="hint" style={{ margin: 0 }}>

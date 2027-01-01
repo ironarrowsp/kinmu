@@ -21,6 +21,7 @@ import {
   updateSettingsSchema,
   updateStaffSchema,
   verifyAdminPinSchema,
+  verifyDirectorCodeSchema,
   yearMonthSchema,
 } from '../shared/domain/schemas.ts';
 import { toJstDate, toJstYearMonth } from '../shared/domain/time.ts';
@@ -35,6 +36,7 @@ import {
   decideLeaveRequest,
   DomainError,
   getMonthlySummaries,
+  getPublicSettings,
   getRawRecordsByMonth,
   getRecordsForDate,
   getSettings,
@@ -54,12 +56,14 @@ import {
   punchAttendance,
   punchWithQr,
   requireAdminAccess,
+  requireDirectorAccess,
   resendLeaveNotification,
   retryReservationBlockSync,
   syncLocalReservations,
   updateSettings,
   updateStaff,
   verifyAdminPin,
+  verifyDirectorCode,
   verifyQrSession,
 } from './repository.ts';
 import {
@@ -164,6 +168,12 @@ function getHeaderPin(req: IncomingMessage): string | undefined {
   return undefined;
 }
 
+function getHeaderDirectorCode(req: IncomingMessage): string | undefined {
+  const header = req.headers['x-director-code'];
+  if (typeof header === 'string') return header;
+  return undefined;
+}
+
 function serveStaticFile(staticDir: string, pathname: string, res: ServerResponse): boolean {
   const resolvedRoot = resolve(staticDir);
   const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
@@ -219,13 +229,15 @@ export function createServerApp(options: ServerAppOptions): Server {
       const now = clock();
       const today = toJstDate(now);
       const adminPinHeader = getHeaderPin(req);
+      const directorCodeHeader = getHeaderDirectorCode(req);
 
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const settings = getSettings(db);
+        const publicSettings = getPublicSettings(db);
         const staff = listStaff(db, { activeOnly: true });
         const todayRecords = getRecordsForDate(db, today, settings, today, now);
         const payload: BootstrapPayload = {
-          settings,
+          settings: publicSettings,
           staff,
           today,
           now,
@@ -239,6 +251,16 @@ export function createServerApp(options: ServerAppOptions): Server {
         const body = verifyAdminPinSchema.parse(await readJsonBody(req));
         if (!verifyAdminPin(db, body.pin)) {
           sendError(res, 401, 'UNAUTHORIZED', '管理者PINが正しくありません。');
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/director/verify-code') {
+        const body = verifyDirectorCodeSchema.parse(await readJsonBody(req));
+        if (!verifyDirectorCode(db, body.code)) {
+          sendError(res, 401, 'UNAUTHORIZED', '院長コードが正しくありません。');
           return;
         }
         sendJson(res, 200, { ok: true });
@@ -286,7 +308,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/attendance') {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const monthParam = url.searchParams.get('month') ?? toJstYearMonth(today);
         const month = yearMonthSchema.parse(monthParam);
         const staffIdParam = url.searchParams.get('staffId');
@@ -298,7 +320,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'PUT' && pathname === '/api/attendance/correct') {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const body = attendanceCorrectionSchema.parse(await readJsonBody(req));
         const result = await correctAttendance(db, body, now);
         sendJson(res, 200, result);
@@ -307,7 +329,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const auditMatch = pathname.match(/^\/api\/attendance\/([^/]+)\/audit$/);
       if (method === 'GET' && auditMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const recordId = attendanceRecordIdSchema.parse(decodeURIComponent(auditMatch[1]));
         const logs = listAuditLogs(db, recordId);
         sendJson(res, 200, { logs });
@@ -315,7 +337,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/summary') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const monthParam = url.searchParams.get('month') ?? toJstYearMonth(today);
         const month = yearMonthSchema.parse(monthParam);
         const settings = getSettings(db);
@@ -325,7 +347,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/export/csv') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const monthParam = url.searchParams.get('month') ?? toJstYearMonth(today);
         const month = yearMonthSchema.parse(monthParam);
         const type = url.searchParams.get('type') === 'daily' ? 'daily' : 'summary';
@@ -355,14 +377,14 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/staff') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const staff = listStaff(db);
         sendJson(res, 200, { staff });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/staff') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const body = createStaffSchema.parse(await readJsonBody(req));
         const created = createStaff(db, body, now);
         sendJson(res, 201, { staff: created });
@@ -371,7 +393,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const staffMatch = pathname.match(/^\/api\/staff\/([^/]+)$/);
       if (method === 'PATCH' && staffMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const staffId = staffIdSchema.parse(decodeURIComponent(staffMatch[1]));
         const body = updateStaffSchema.parse(await readJsonBody(req));
         const updated = updateStaff(db, staffId, body, now);
@@ -380,14 +402,14 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/settings') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const settings = getSettings(db);
         sendJson(res, 200, { settings });
         return;
       }
 
       if (method === 'PUT' && pathname === '/api/settings') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const body = updateSettingsSchema.parse(await readJsonBody(req));
         const settings = updateSettings(db, body, now);
         sendJson(res, 200, { settings });
@@ -425,7 +447,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/leave-requests') {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const statusParam = url.searchParams.get('status') ?? 'all';
         const statusFilter = z
           .enum(['all', 'pending', 'approved', 'rejected', 'cancelled'])
@@ -444,7 +466,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const notifyMatch = pathname.match(/^\/api\/leave-requests\/([^/]+)\/notify$/);
       if (method === 'POST' && notifyMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const requestId = leaveRequestIdSchema.parse(decodeURIComponent(notifyMatch[1]));
         const notification = await resendLeaveNotification(
           db,
@@ -459,7 +481,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const decideMatch = pathname.match(/^\/api\/leave-requests\/([^/]+)\/decide$/);
       if (method === 'POST' && decideMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const requestId = leaveRequestIdSchema.parse(decodeURIComponent(decideMatch[1]));
         const body = decideLeaveRequestSchema.parse(await readJsonBody(req));
         const updated = await decideLeaveRequest(db, requestId, body, today, now);
@@ -472,7 +494,10 @@ export function createServerApp(options: ServerAppOptions): Server {
         const requestId = leaveRequestIdSchema.parse(decodeURIComponent(cancelMatch[1]));
         const body = cancelLeaveRequestSchema.parse(await readJsonBody(req));
         const settings = getSettings(db);
-        const adminAuthorized = !settings.adminPinEnabled || verifyAdminPin(db, adminPinHeader ?? '');
+        const adminAuthorized =
+          !settings.adminPinEnabled ||
+          verifyAdminPin(db, adminPinHeader ?? '') ||
+          verifyDirectorCode(db, directorCodeHeader ?? '');
         const request = await cancelLeaveRequest(db, requestId, {
           adminAuthorized,
           staffPin: body.pin,
@@ -484,7 +509,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/paid-leave/overview') {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const yearParam = url.searchParams.get('year') ?? today.slice(0, 4);
         const year = z.string().regex(/^\d{4}$/, '年は YYYY 形式で指定してください').parse(yearParam);
         const items = listPaidLeaveOverview(db, year);
@@ -494,7 +519,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const ledgerMatch = pathname.match(/^\/api\/staff\/([^/]+)\/paid-leave\/ledger$/);
       if (method === 'GET' && ledgerMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const staffId = staffIdSchema.parse(decodeURIComponent(ledgerMatch[1]));
         const entries = listPaidLeaveLedger(db, staffId);
         sendJson(res, 200, { entries });
@@ -503,7 +528,7 @@ export function createServerApp(options: ServerAppOptions): Server {
 
       const grantMatch = pathname.match(/^\/api\/staff\/([^/]+)\/paid-leave\/grant$/);
       if (method === 'POST' && grantMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const staffId = staffIdSchema.parse(decodeURIComponent(grantMatch[1]));
         const body = grantPaidLeaveSchema.parse(await readJsonBody(req));
         const result = grantPaidLeave(db, staffId, body, now);
@@ -512,14 +537,14 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'GET' && pathname === '/api/integrations/reservations') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const appointments = listLocalReservations(db);
         sendJson(res, 200, { appointments });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/integrations/reservations/sync') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const body = syncReservationsSchema.parse(await readJsonBody(req));
         const count = syncLocalReservations(db, body, now);
         sendJson(res, 200, { ok: true, count });
@@ -527,7 +552,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'POST' && pathname === '/api/integrations/reservations/test') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const { settings, reservationApiToken } = getSettingsWithSecrets(db);
         const result = await testReservationConnection({
           db,
@@ -565,7 +590,7 @@ export function createServerApp(options: ServerAppOptions): Server {
         /^\/api\/integrations\/reservations\/blocks\/([^/]+)\/resync$/,
       );
       if (method === 'POST' && resyncMatch?.[1]) {
-        requireAdminAccess(db, adminPinHeader);
+        requireAdminAccess(db, adminPinHeader, directorCodeHeader);
         const blockId = decodeURIComponent(resyncMatch[1]);
         const block = await retryReservationBlockSync(db, blockId, now);
         sendJson(res, 200, { block });
@@ -573,7 +598,7 @@ export function createServerApp(options: ServerAppOptions): Server {
       }
 
       if (method === 'POST' && pathname === '/api/integrations/notifications/test') {
-        requireAdminAccess(db, adminPinHeader);
+        requireDirectorAccess(db, directorCodeHeader);
         const { settings, notificationSecrets } = getSettingsWithSecrets(db);
         const result = await sendTestApprovalNotification({
           settings,

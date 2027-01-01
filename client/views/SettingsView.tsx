@@ -5,6 +5,7 @@ import {
   fetchAllStaff,
   fetchLocalReservations,
   fetchReservationBlocks,
+  fetchSettings,
   syncLocalReservationsApi,
   testApprovalNotificationApi,
   testReservationConnectionApi,
@@ -34,8 +35,8 @@ import {
 } from '../../shared/domain/types.ts';
 
 interface SettingsViewProps {
-  settings: ClinicSettings;
-  adminPin: string | null;
+  directorCode: string;
+  onDirectorCodeUpdated: (nextCode: string) => void;
   onAdminPinUpdated: (nextPin: string | null) => void;
   onUnauthorized: () => void;
   onDataChanged: () => Promise<void>;
@@ -43,14 +44,16 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({
-  settings,
-  adminPin,
+  directorCode,
+  onDirectorCodeUpdated,
   onAdminPinUpdated,
   onUnauthorized,
   onDataChanged,
   onNotify,
 }: SettingsViewProps) {
   const captionId = useId();
+  const [loadedSettings, setLoadedSettings] = useState<ClinicSettings | null>(null);
+  const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
   const [allStaff, setAllStaff] = useState<readonly Staff[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -70,39 +73,25 @@ export function SettingsView({
   const [staffError, setStaffError] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
 
-  const [clinicName, setClinicName] = useState(settings.clinicName);
-  const [morningStart, setMorningStart] = useState<string>(settings.morningStart);
-  const [morningEnd, setMorningEnd] = useState<string>(settings.morningEnd);
-  const [afternoonStart, setAfternoonStart] = useState<string>(settings.afternoonStart);
-  const [afternoonEnd, setAfternoonEnd] = useState<string>(settings.afternoonEnd);
-  const [overtimeThreshold, setOvertimeThreshold] = useState(
-    String(settings.dailyOvertimeThresholdMinutes),
-  );
-  const [paidLeaveNoticeDays, setPaidLeaveNoticeDays] = useState(
-    String(settings.paidLeaveNoticeDays),
-  );
-  const [minStaffPerDay, setMinStaffPerDay] = useState(String(settings.minStaffPerDay));
-  const [minRoleDentist, setMinRoleDentist] = useState(String(settings.minStaffByRole.dentist));
-  const [minRoleHygienist, setMinRoleHygienist] = useState(
-    String(settings.minStaffByRole.hygienist),
-  );
-  const [minRoleAssistant, setMinRoleAssistant] = useState(
-    String(settings.minStaffByRole.assistant),
-  );
-  const [minRoleReceptionist, setMinRoleReceptionist] = useState(
-    String(settings.minStaffByRole.receptionist),
-  );
-  const [reservationMode, setReservationMode] = useState<ReservationMode>(
-    settings.reservationMode,
-  );
-  const [reservationApiUrl, setReservationApiUrl] = useState(settings.reservationApiUrl);
-  const [reservationBlockApiUrl, setReservationBlockApiUrl] = useState(
-    settings.reservationBlockApiUrl,
-  );
-  const [qrPunchEnabled, setQrPunchEnabled] = useState(settings.qrPunchEnabled);
-  const [qrTokenTtlSeconds, setQrTokenTtlSeconds] = useState(String(settings.qrTokenTtlSeconds));
-  const [qrBaseUrl, setQrBaseUrl] = useState(settings.qrBaseUrl);
-  const [breakPunchEnabled, setBreakPunchEnabled] = useState(settings.breakPunchEnabled);
+  const [clinicName, setClinicName] = useState('');
+  const [morningStart, setMorningStart] = useState<string>('09:00');
+  const [morningEnd, setMorningEnd] = useState<string>('13:00');
+  const [afternoonStart, setAfternoonStart] = useState<string>('14:30');
+  const [afternoonEnd, setAfternoonEnd] = useState<string>('18:30');
+  const [overtimeThreshold, setOvertimeThreshold] = useState('480');
+  const [paidLeaveNoticeDays, setPaidLeaveNoticeDays] = useState('30');
+  const [minStaffPerDay, setMinStaffPerDay] = useState('4');
+  const [minRoleDentist, setMinRoleDentist] = useState('1');
+  const [minRoleHygienist, setMinRoleHygienist] = useState('1');
+  const [minRoleAssistant, setMinRoleAssistant] = useState('1');
+  const [minRoleReceptionist, setMinRoleReceptionist] = useState('1');
+  const [reservationMode, setReservationMode] = useState<ReservationMode>('mock');
+  const [reservationApiUrl, setReservationApiUrl] = useState('');
+  const [reservationBlockApiUrl, setReservationBlockApiUrl] = useState('');
+  const [qrPunchEnabled, setQrPunchEnabled] = useState(true);
+  const [qrTokenTtlSeconds, setQrTokenTtlSeconds] = useState('600');
+  const [qrBaseUrl, setQrBaseUrl] = useState('');
+  const [breakPunchEnabled, setBreakPunchEnabled] = useState(true);
   const [reservationBlocks, setReservationBlocks] = useState<readonly ReservationStaffBlock[]>([]);
   const [reservationTokenMode, setReservationTokenMode] = useState<'keep' | 'set' | 'clear'>(
     'keep',
@@ -110,13 +99,11 @@ export function SettingsView({
   const [newReservationToken, setNewReservationToken] = useState('');
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [approvalChannelMode, setApprovalChannelMode] = useState<ApprovalChannelMode>(
-    settings.approvalChannelMode,
-  );
-  const [slackWebhookUrl, setSlackWebhookUrl] = useState(settings.slackWebhookUrl);
+  const [approvalChannelMode, setApprovalChannelMode] = useState<ApprovalChannelMode>('mock');
+  const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [slackSecretMode, setSlackSecretMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newSlackSecret, setNewSlackSecret] = useState('');
-  const [lineTargetId, setLineTargetId] = useState(settings.lineTargetId);
+  const [lineTargetId, setLineTargetId] = useState('');
   const [lineTokenMode, setLineTokenMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newLineToken, setNewLineToken] = useState('');
   const [lineSecretMode, setLineSecretMode] = useState<'keep' | 'set' | 'clear'>('keep');
@@ -134,41 +121,65 @@ export function SettingsView({
   const [aptTreatment, setAptTreatment] = useState('定期検診');
   const [addingApt, setAddingApt] = useState(false);
   const [aptError, setAptError] = useState<string | null>(null);
+  const [directorCodeMode, setDirectorCodeMode] = useState<'keep' | 'set'>('keep');
+  const [newDirectorCode, setNewDirectorCode] = useState('');
+  const [confirmDirectorCode, setConfirmDirectorCode] = useState('');
   const [adminPinMode, setAdminPinMode] = useState<'keep' | 'set' | 'clear'>('keep');
   const [newAdminPin, setNewAdminPin] = useState('');
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
+  const applySettingsToForm = useCallback((next: ClinicSettings) => {
+    setClinicName(next.clinicName);
+    setMorningStart(next.morningStart);
+    setMorningEnd(next.morningEnd);
+    setAfternoonStart(next.afternoonStart);
+    setAfternoonEnd(next.afternoonEnd);
+    setOvertimeThreshold(String(next.dailyOvertimeThresholdMinutes));
+    setPaidLeaveNoticeDays(String(next.paidLeaveNoticeDays));
+    setMinStaffPerDay(String(next.minStaffPerDay));
+    setMinRoleDentist(String(next.minStaffByRole.dentist));
+    setMinRoleHygienist(String(next.minStaffByRole.hygienist));
+    setMinRoleAssistant(String(next.minStaffByRole.assistant));
+    setMinRoleReceptionist(String(next.minStaffByRole.receptionist));
+    setReservationMode(next.reservationMode);
+    setReservationApiUrl(next.reservationApiUrl);
+    setReservationBlockApiUrl(next.reservationBlockApiUrl);
+    setQrPunchEnabled(next.qrPunchEnabled);
+    setQrTokenTtlSeconds(String(next.qrTokenTtlSeconds));
+    setQrBaseUrl(next.qrBaseUrl);
+    setBreakPunchEnabled(next.breakPunchEnabled);
+    setApprovalChannelMode(next.approvalChannelMode);
+    setSlackWebhookUrl(next.slackWebhookUrl);
+    setLineTargetId(next.lineTargetId);
+  }, []);
+
+  const loadSettings = useCallback(async () => {
+    setSettingsLoadError(null);
+    try {
+      const res = await fetchSettings(directorCode);
+      setLoadedSettings(res.settings);
+      applySettingsToForm(res.settings);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setSettingsLoadError(
+        error instanceof Error ? error.message : '医院設定の取得に失敗しました。',
+      );
+    }
+  }, [directorCode, applySettingsToForm, onUnauthorized]);
+
   useEffect(() => {
-    setClinicName(settings.clinicName);
-    setMorningStart(settings.morningStart);
-    setMorningEnd(settings.morningEnd);
-    setAfternoonStart(settings.afternoonStart);
-    setAfternoonEnd(settings.afternoonEnd);
-    setOvertimeThreshold(String(settings.dailyOvertimeThresholdMinutes));
-    setPaidLeaveNoticeDays(String(settings.paidLeaveNoticeDays));
-    setMinStaffPerDay(String(settings.minStaffPerDay));
-    setMinRoleDentist(String(settings.minStaffByRole.dentist));
-    setMinRoleHygienist(String(settings.minStaffByRole.hygienist));
-    setMinRoleAssistant(String(settings.minStaffByRole.assistant));
-    setMinRoleReceptionist(String(settings.minStaffByRole.receptionist));
-    setReservationMode(settings.reservationMode);
-    setReservationApiUrl(settings.reservationApiUrl);
-    setReservationBlockApiUrl(settings.reservationBlockApiUrl);
-    setQrPunchEnabled(settings.qrPunchEnabled);
-    setQrTokenTtlSeconds(String(settings.qrTokenTtlSeconds));
-    setQrBaseUrl(settings.qrBaseUrl);
-    setBreakPunchEnabled(settings.breakPunchEnabled);
-    setApprovalChannelMode(settings.approvalChannelMode);
-    setSlackWebhookUrl(settings.slackWebhookUrl);
-    setLineTargetId(settings.lineTargetId);
-  }, [settings]);
+    void loadSettings();
+  }, [loadSettings]);
 
   const loadReservations = useCallback(async () => {
     try {
       const [res, blk] = await Promise.all([
-        fetchLocalReservations(adminPin),
+        fetchLocalReservations(directorCode),
         fetchReservationBlocks(),
       ]);
       setLocalAppointments(res.appointments);
@@ -183,7 +194,7 @@ export function SettingsView({
         'error',
       );
     }
-  }, [adminPin, onUnauthorized, onNotify]);
+  }, [directorCode, onUnauthorized, onNotify]);
 
   useEffect(() => {
     void loadReservations();
@@ -192,7 +203,7 @@ export function SettingsView({
   const loadStaff = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchAllStaff(adminPin);
+      const data = await fetchAllStaff(directorCode);
       setAllStaff(data.staff);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -206,7 +217,7 @@ export function SettingsView({
     } finally {
       setLoading(false);
     }
-  }, [adminPin, onUnauthorized, onNotify]);
+  }, [directorCode, onUnauthorized, onNotify]);
 
   useEffect(() => {
     void loadStaff();
@@ -272,7 +283,7 @@ export function SettingsView({
             ...(pinValue !== undefined ? { pin: pinValue } : {}),
             isActive,
           },
-          adminPin,
+          directorCode,
         );
       } else {
         await createStaffRequest(
@@ -287,7 +298,7 @@ export function SettingsView({
             paidLeaveBalance: Number(paidLeaveBalance),
             pin: pinValue ?? null,
           },
-          adminPin,
+          directorCode,
         );
       }
 
@@ -310,6 +321,20 @@ export function SettingsView({
 
   const handleSettingsSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    if (!loadedSettings) return;
+
+    if (directorCodeMode === 'set') {
+      const trimmedCode = newDirectorCode.trim();
+      if (trimmedCode.length < 4 || trimmedCode.length > 32 || /\s/.test(trimmedCode)) {
+        setSettingsError('院長コードは空白なしの4〜32文字で入力してください。');
+        return;
+      }
+      if (trimmedCode !== confirmDirectorCode.trim()) {
+        setSettingsError('新しい院長コード（確認）が一致しません。');
+        return;
+      }
+    }
+
     if (adminPinMode === 'set' && !/^\d{4}$/.test(newAdminPin)) {
       setSettingsError('管理者PINは4桁の数字で入力してください。');
       return;
@@ -319,6 +344,11 @@ export function SettingsView({
     setSettingsError(null);
     setSavedNotice(null);
     try {
+      const directorCodeAction =
+        directorCodeMode === 'set'
+          ? ({ kind: 'set', code: newDirectorCode.trim() } as const)
+          : ({ kind: 'keep' } as const);
+
       const adminPinAction =
         adminPinMode === 'set'
           ? ({ kind: 'set', pin: newAdminPin } as const)
@@ -340,7 +370,7 @@ export function SettingsView({
             ? ({ kind: 'clear' } as const)
             : ({ kind: 'keep' } as const);
 
-      await updateSettingsRequest(
+      const updated = await updateSettingsRequest(
         {
           clinicName,
           morningStart: morningStart as TimeHHMM,
@@ -361,8 +391,10 @@ export function SettingsView({
           reservationBlockApiUrl,
           reservationApiTokenAction,
           qrPunchEnabled,
-          qrTokenTtlSeconds: qrPunchEnabled ? Number(qrTokenTtlSeconds) : settings.qrTokenTtlSeconds,
-          qrBaseUrl: qrPunchEnabled ? qrBaseUrl : settings.qrBaseUrl,
+          qrTokenTtlSeconds: qrPunchEnabled
+            ? Number(qrTokenTtlSeconds)
+            : loadedSettings.qrTokenTtlSeconds,
+          qrBaseUrl: qrPunchEnabled ? qrBaseUrl : loadedSettings.qrBaseUrl,
           breakPunchEnabled,
           approvalChannelMode,
           slackWebhookUrl,
@@ -371,15 +403,24 @@ export function SettingsView({
           lineChannelAccessTokenAction: toSecretAction(lineTokenMode, newLineToken),
           lineChannelSecretAction: toSecretAction(lineSecretMode, newLineSecret),
           adminPinAction,
+          directorCodeAction,
         },
-        adminPin,
+        directorCode,
       );
 
+      setLoadedSettings(updated.settings);
+      applySettingsToForm(updated.settings);
+      if (directorCodeAction.kind === 'set') {
+        onDirectorCodeUpdated(directorCodeAction.code);
+      }
       if (adminPinAction.kind === 'set') {
         onAdminPinUpdated(adminPinAction.pin);
       } else if (adminPinAction.kind === 'clear') {
         onAdminPinUpdated(null);
       }
+      setDirectorCodeMode('keep');
+      setNewDirectorCode('');
+      setConfirmDirectorCode('');
       setAdminPinMode('keep');
       setNewAdminPin('');
       setReservationTokenMode('keep');
@@ -411,6 +452,25 @@ export function SettingsView({
       setSavingSettings(false);
     }
   };
+
+  if (settingsLoadError) {
+    return (
+      <section className="card empty-state" aria-label="設定読み込みエラー">
+        <p>{settingsLoadError}</p>
+        <button type="button" className="btn btn-primary" onClick={() => void loadSettings()}>
+          再読み込み
+        </button>
+      </section>
+    );
+  }
+
+  if (!loadedSettings) {
+    return (
+      <section className="card empty-state" aria-label="設定読み込み中">
+        医院設定を読み込み中...
+      </section>
+    );
+  }
 
   return (
     <div className="settings-stack">
@@ -617,13 +677,13 @@ export function SettingsView({
               <div className="form-grid" style={{ marginTop: '0.75rem' }}>
                 <div className="field">
                   <label htmlFor="set-qr-ttl">QRコード更新間隔（秒）</label>
-                  <span className="hint">15〜300秒（標準60秒）</span>
+                  <span className="hint">15〜3600秒（標準600秒 / 10分）</span>
                   <input
                     id="set-qr-ttl"
                     type="number"
                     required
                     min={15}
-                    max={300}
+                    max={3600}
                     value={qrTokenTtlSeconds}
                     onChange={(event) => setQrTokenTtlSeconds(event.target.value)}
                   />
@@ -779,7 +839,7 @@ export function SettingsView({
                   </div>
                   <div className="field">
                     <label htmlFor="set-res-tok-mode">
-                      認証トークン（現在: {settings.reservationApiHasToken ? '設定済' : '未設定'}）
+                      認証トークン（現在: {loadedSettings.reservationApiHasToken ? '設定済' : '未設定'}）
                     </label>
                     <select
                       id="set-res-tok-mode"
@@ -818,7 +878,7 @@ export function SettingsView({
                   setTestingConn(true);
                   setConnResult(null);
                   try {
-                    const res = await testReservationConnectionApi(adminPin);
+                    const res = await testReservationConnectionApi(directorCode);
                     setConnResult({ ok: res.ok, message: res.message });
                   } catch (error) {
                     if (error instanceof ApiError && error.status === 401) {
@@ -884,7 +944,7 @@ export function SettingsView({
                   </div>
                   <div className="field">
                     <label htmlFor="set-slack-sec-mode">
-                      Signing Secret（現在: {settings.slackHasSigningSecret ? '設定済' : '未設定'}）
+                      Signing Secret（現在: {loadedSettings.slackHasSigningSecret ? '設定済' : '未設定'}）
                     </label>
                     <select
                       id="set-slack-sec-mode"
@@ -930,7 +990,7 @@ export function SettingsView({
                   </div>
                   <div className="field">
                     <label htmlFor="set-line-tok-mode">
-                      Channel Access Token（{settings.lineHasChannelAccessToken ? '設定済' : '未設定'}）
+                      Channel Access Token（{loadedSettings.lineHasChannelAccessToken ? '設定済' : '未設定'}）
                     </label>
                     <select
                       id="set-line-tok-mode"
@@ -957,7 +1017,7 @@ export function SettingsView({
                   ) : null}
                   <div className="field">
                     <label htmlFor="set-line-sec-mode">
-                      Channel Secret（{settings.lineHasChannelSecret ? '設定済' : '未設定'}）
+                      Channel Secret（{loadedSettings.lineHasChannelSecret ? '設定済' : '未設定'}）
                     </label>
                     <select
                       id="set-line-sec-mode"
@@ -999,7 +1059,7 @@ export function SettingsView({
                   setTestingNotif(true);
                   setNotifTestResult(null);
                   try {
-                    const res = await testApprovalNotificationApi(adminPin);
+                    const res = await testApprovalNotificationApi(directorCode);
                     setNotifTestResult({ ok: res.ok, message: res.message });
                   } catch (error) {
                     if (error instanceof ApiError && error.status === 401) {
@@ -1032,14 +1092,79 @@ export function SettingsView({
           </fieldset>
 
           <fieldset className="settings-group">
-            <legend className="settings-group-title">6. 管理者PINロック</legend>
+            <legend className="settings-group-title">
+              6. 院長コード（月次集計・設定の専用ロック）
+            </legend>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="set-director-code-mode">
+                  院長コード（常に有効）
+                </label>
+                <span className="hint">
+                  月次集計・CSV出力および設定画面の表示・変更に毎回必要です。解除（無効化）はできません。
+                </span>
+                {loadedSettings.directorCodeIsDefault ? (
+                  <div className="inline-alert" role="status" style={{ marginTop: '0.25rem' }}>
+                    初期コードのままです（変更推奨）
+                  </div>
+                ) : null}
+                <select
+                  id="set-director-code-mode"
+                  value={directorCodeMode}
+                  onChange={(event) => {
+                    setDirectorCodeMode(event.target.value as 'keep' | 'set');
+                    setNewDirectorCode('');
+                    setConfirmDirectorCode('');
+                  }}
+                >
+                  <option value="keep">現在の院長コードを維持</option>
+                  <option value="set">新しい院長コードに変更</option>
+                </select>
+              </div>
+              {directorCodeMode === 'set' ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="set-director-code">新しい院長コード</label>
+                    <input
+                      id="set-director-code"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={4}
+                      maxLength={32}
+                      required
+                      value={newDirectorCode}
+                      onChange={(event) => setNewDirectorCode(event.target.value)}
+                      placeholder="空白なしの4〜32文字"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-director-code-confirm">新しい院長コード（確認）</label>
+                    <input
+                      id="set-director-code-confirm"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={4}
+                      maxLength={32}
+                      required
+                      value={confirmDirectorCode}
+                      onChange={(event) => setConfirmDirectorCode(event.target.value)}
+                      placeholder="もう一度入力してください"
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </fieldset>
+
+          <fieldset className="settings-group">
+            <legend className="settings-group-title">7. 管理者PINロック</legend>
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="set-admin-pin-mode">
-                  管理者PINロック（現在: {settings.adminPinEnabled ? '有効' : '未設定'}）
+                  管理者PINロック（現在: {loadedSettings.adminPinEnabled ? '有効' : '未設定'}）
                 </label>
                 <span className="hint">
-                  有効にすると、打刻以外のタブ（勤怠一覧・集計・設定）が4桁PINで保護されます。
+                  有効にすると、勤怠一覧・修正および有給・休暇管理の承認操作が4桁PINで保護されます（月次集計・設定は常に院長コードで保護されます）。
                 </span>
                 <select
                   id="set-admin-pin-mode"
@@ -1155,7 +1280,7 @@ export function SettingsView({
                         treatment: aptTreatment || '診療',
                       },
                     ],
-                    adminPin,
+                    directorCode,
                   );
                   setAptPatient('');
                   await loadReservations();

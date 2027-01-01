@@ -60,6 +60,7 @@ import {
   type LeaveType,
   type MonthlyStaffSummary,
   type PaidLeaveLedgerEntry,
+  type PublicClinicSettings,
   type QrCurrentPayload,
   type QrSessionPayload,
   type ReservationAppointment,
@@ -113,6 +114,8 @@ const settingsRowSchema = z.object({
   afternoon_end: timeHHMMSchema,
   daily_overtime_threshold_minutes: z.number(),
   admin_pin_hash: z.string().nullable(),
+  director_code_hash: z.string(),
+  director_code_is_default: z.number(),
   paid_leave_notice_days: z.number(),
   min_staff_per_day: z.number(),
   min_staff_by_role_json: z.string(),
@@ -278,6 +281,7 @@ function mapAttendanceRow(row: unknown): AttendanceRecord {
 function getSettingsInternal(db: DatabaseSync): {
   settings: ClinicSettings;
   adminPinHash: string | null;
+  directorCodeHash: string;
   reservationApiToken: string | null;
   qrSecret: string;
   notificationSecrets: NotificationSecrets;
@@ -298,6 +302,7 @@ function getSettingsInternal(db: DatabaseSync): {
       afternoonEnd: parsed.afternoon_end,
       dailyOvertimeThresholdMinutes: parsed.daily_overtime_threshold_minutes,
       adminPinEnabled: parsed.admin_pin_hash !== null,
+      directorCodeIsDefault: parsed.director_code_is_default === 1,
       paidLeaveNoticeDays: parsed.paid_leave_notice_days,
       minStaffPerDay: parsed.min_staff_per_day,
       minStaffByRole,
@@ -318,6 +323,7 @@ function getSettingsInternal(db: DatabaseSync): {
       updatedAt: parsed.updated_at,
     },
     adminPinHash: parsed.admin_pin_hash,
+    directorCodeHash: parsed.director_code_hash,
     reservationApiToken: parsed.reservation_api_token,
     qrSecret: parsed.qr_secret,
     notificationSecrets: {
@@ -330,6 +336,26 @@ function getSettingsInternal(db: DatabaseSync): {
 
 export function getSettings(db: DatabaseSync): ClinicSettings {
   return getSettingsInternal(db).settings;
+}
+
+export function getPublicSettings(db: DatabaseSync): PublicClinicSettings {
+  const settings = getSettings(db);
+  return {
+    clinicName: settings.clinicName,
+    morningStart: settings.morningStart,
+    morningEnd: settings.morningEnd,
+    afternoonStart: settings.afternoonStart,
+    afternoonEnd: settings.afternoonEnd,
+    adminPinEnabled: settings.adminPinEnabled,
+    paidLeaveNoticeDays: settings.paidLeaveNoticeDays,
+    minStaffPerDay: settings.minStaffPerDay,
+    qrPunchEnabled: settings.qrPunchEnabled,
+    qrTokenTtlSeconds: settings.qrTokenTtlSeconds,
+    qrBaseUrl: settings.qrBaseUrl,
+    breakPunchEnabled: settings.breakPunchEnabled,
+    approvalChannelMode: settings.approvalChannelMode,
+    updatedAt: settings.updatedAt,
+  };
 }
 
 export function getSettingsWithSecrets(db: DatabaseSync): {
@@ -382,12 +408,33 @@ export function verifyAdminPin(db: DatabaseSync, pin: string): boolean {
   return verifyPinHash(pin, adminPinHash);
 }
 
-export function requireAdminAccess(db: DatabaseSync, headerPin: string | undefined): void {
-  const { adminPinHash } = getSettingsInternal(db);
-  if (adminPinHash === null) return;
-  if (!headerPin || !verifyPinHash(headerPin, adminPinHash)) {
-    throw new DomainError('UNAUTHORIZED', 401, '管理者PINの認証が必要です。');
+export function verifyDirectorCode(db: DatabaseSync, code: string): boolean {
+  const { directorCodeHash } = getSettingsInternal(db);
+  if (!code || !directorCodeHash) return false;
+  return verifyPinHash(code, directorCodeHash);
+}
+
+export function requireDirectorAccess(
+  db: DatabaseSync,
+  headerCode: string | undefined,
+): void {
+  if (!headerCode || !verifyDirectorCode(db, headerCode)) {
+    throw new DomainError('UNAUTHORIZED', 401, '院長コードの認証が必要です。');
   }
+}
+
+export function requireAdminAccess(
+  db: DatabaseSync,
+  headerPin: string | undefined,
+  headerDirectorCode?: string | undefined,
+): void {
+  const { adminPinHash, directorCodeHash } = getSettingsInternal(db);
+  if (adminPinHash === null) return;
+  if (headerPin && verifyPinHash(headerPin, adminPinHash)) return;
+  if (headerDirectorCode && directorCodeHash && verifyPinHash(headerDirectorCode, directorCodeHash)) {
+    return;
+  }
+  throw new DomainError('UNAUTHORIZED', 401, '管理者PINの認証が必要です。');
 }
 
 export function updateSettings(
@@ -402,6 +449,13 @@ export function updateSettings(
       nextPinHash = hashPin(input.adminPinAction.pin);
     } else if (input.adminPinAction.kind === 'clear') {
       nextPinHash = null;
+    }
+
+    let nextDirectorCodeHash = current.directorCodeHash;
+    let nextDirectorCodeIsDefault = current.settings.directorCodeIsDefault ? 1 : 0;
+    if (input.directorCodeAction.kind === 'set') {
+      nextDirectorCodeHash = hashPin(input.directorCodeAction.code);
+      nextDirectorCodeIsDefault = 0;
     }
 
     let nextApiToken = current.reservationApiToken;
@@ -445,6 +499,8 @@ export function updateSettings(
            afternoon_end = ?,
            daily_overtime_threshold_minutes = ?,
            admin_pin_hash = ?,
+           director_code_hash = ?,
+           director_code_is_default = ?,
            paid_leave_notice_days = ?,
            min_staff_per_day = ?,
            min_staff_by_role_json = ?,
@@ -472,6 +528,8 @@ export function updateSettings(
       input.afternoonEnd,
       input.dailyOvertimeThresholdMinutes,
       nextPinHash,
+      nextDirectorCodeHash,
+      nextDirectorCodeIsDefault,
       input.paidLeaveNoticeDays,
       input.minStaffPerDay,
       JSON.stringify(input.minStaffByRole),

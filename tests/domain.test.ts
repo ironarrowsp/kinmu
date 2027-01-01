@@ -32,6 +32,7 @@ const baseSettings: ClinicSettings = {
   afternoonEnd: '18:30' as TimeHHMM,
   dailyOvertimeThresholdMinutes: 480,
   adminPinEnabled: false,
+  directorCodeIsDefault: false,
   paidLeaveNoticeDays: 30,
   minStaffPerDay: 4,
   minStaffByRole: { dentist: 1, hygienist: 1, assistant: 1, receptionist: 1 },

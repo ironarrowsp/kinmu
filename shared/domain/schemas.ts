@@ -138,6 +138,17 @@ export const verifyAdminPinSchema = z.object({
   pin: z.string().min(1).max(16),
 });
 
+export const directorCodeSchema = z
+  .string()
+  .trim()
+  .min(4, '院長コードは4文字以上で入力してください')
+  .max(32, '院長コードは32文字以内で入力してください')
+  .regex(/^\S+$/, '院長コードに空白は使えません');
+
+export const verifyDirectorCodeSchema = z.object({
+  code: z.string().min(1, '院長コードを入力してください').max(64),
+});
+
 export const correctionBreakRangeSchema = z.object({
   startTime: timeHHMMSchema,
   endTime: timeHHMMSchema,
@@ -320,7 +331,7 @@ export const updateSettingsSchema = z.object({
     ])
     .default({ kind: 'keep' }),
   qrPunchEnabled: z.boolean().default(true),
-  qrTokenTtlSeconds: z.number().int().min(15).max(300).default(60),
+  qrTokenTtlSeconds: z.number().int().min(15).max(3600).default(600),
   qrBaseUrl: z.string().trim().max(500).default(''),
   breakPunchEnabled: z.boolean().default(true),
   approvalChannelMode: z.enum(APPROVAL_CHANNEL_MODES).default('mock'),
@@ -334,4 +345,10 @@ export const updateSettingsSchema = z.object({
     z.object({ kind: z.literal('set'), pin: pinSchema }),
     z.object({ kind: z.literal('clear') }),
   ]),
+  directorCodeAction: z
+    .discriminatedUnion('kind', [
+      z.object({ kind: z.literal('keep') }),
+      z.object({ kind: z.literal('set'), code: directorCodeSchema }),
+    ])
+    .default({ kind: 'keep' }),
 });

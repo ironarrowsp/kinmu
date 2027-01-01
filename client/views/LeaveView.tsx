@@ -27,13 +27,13 @@ import {
   LEAVE_TYPE_LABELS,
   PAID_LEAVE_LEDGER_LABELS,
   STAFF_ROLE_LABELS,
-  type ClinicSettings,
   type IsoDate,
   type LeaveCalendarEntry,
   type LeavePrecheckResult,
   type LeaveRequestWithContext,
   type LeaveType,
   type PaidLeaveLedgerEntry,
+  type PublicClinicSettings,
   type Staff,
   type StaffId,
   type StaffPaidLeaveOverview,
@@ -41,7 +41,7 @@ import {
 } from '../../shared/domain/types.ts';
 
 interface LeaveViewProps {
-  settings: ClinicSettings;
+  settings: PublicClinicSettings;
   staff: readonly Staff[];
   today: IsoDate;
   adminPin: string | null;

@@ -12,7 +12,7 @@ import {
   STAFF_ROLE_LABELS,
   WORK_STATUS_LABELS,
   type AttendanceRecordWithMetrics,
-  type ClinicSettings,
+  type PublicClinicSettings,
   type PunchAction,
   type Staff,
   type StaffRole,
@@ -20,7 +20,7 @@ import {
 } from '../../shared/domain/types.ts';
 
 interface KioskViewProps {
-  settings: ClinicSettings;
+  settings: PublicClinicSettings;
   staff: readonly Staff[];
   todayRecords: readonly AttendanceRecordWithMetrics[];
   onRefresh: () => Promise<void>;
@@ -149,16 +149,28 @@ export function KioskView({
 
   return (
     <section aria-label="タイムカード打刻">
-      <div className="hero-card">
-        <div>
-          <p className="hero-clinic">
-            {settings.clinicName}（午前 {settings.morningStart}〜{settings.morningEnd} / 午後{' '}
-            {settings.afternoonStart}〜{settings.afternoonEnd}）
-          </p>
-          <p className="hero-date">{dateText}</p>
-          <p className="hero-clock" aria-live="off">
-            {timeText}
-          </p>
+      <div className="kiosk-top-shell">
+        <div className="kiosk-top-row">
+          <div className="hero-card">
+            <div>
+              <p className="hero-clinic">
+                {settings.clinicName}（午前 {settings.morningStart}〜{settings.morningEnd} / 午後{' '}
+                {settings.afternoonStart}〜{settings.afternoonEnd}）
+              </p>
+              <p className="hero-date">{dateText}</p>
+              <p className="hero-clock" aria-live="off">
+                {timeText}
+              </p>
+            </div>
+          </div>
+
+          {settings.qrPunchEnabled ? (
+            <QrPunchCard
+              ttlSeconds={settings.qrTokenTtlSeconds}
+              baseUrl={settings.qrBaseUrl}
+              breakPunchEnabled={settings.breakPunchEnabled}
+            />
+          ) : null}
         </div>
       </div>
 
@@ -241,14 +253,6 @@ export function KioskView({
           </div>
         )}
       </div>
-
-      {settings.qrPunchEnabled ? (
-        <QrPunchCard
-          ttlSeconds={settings.qrTokenTtlSeconds}
-          baseUrl={settings.qrBaseUrl}
-          breakPunchEnabled={settings.breakPunchEnabled}
-        />
-      ) : null}
 
       <ModalDialog
         open={selectedStaff !== null}

@@ -46,13 +46,20 @@ interface ErrorResponseBody {
   };
 }
 
-function buildHeaders(adminPin: string | null, hasBody: boolean): HeadersInit {
+function buildHeaders(options: {
+  adminPin?: string | null;
+  directorCode?: string | null;
+  hasBody: boolean;
+}): HeadersInit {
   const headers: Record<string, string> = {};
-  if (hasBody) {
+  if (options.hasBody) {
     headers['Content-Type'] = 'application/json';
   }
-  if (adminPin) {
-    headers['X-Admin-Pin'] = adminPin;
+  if (options.adminPin) {
+    headers['X-Admin-Pin'] = options.adminPin;
+  }
+  if (options.directorCode) {
+    headers['X-Director-Code'] = options.directorCode;
   }
   return headers;
 }
@@ -80,12 +87,17 @@ async function requestJson<T>(
     method?: string;
     body?: unknown;
     adminPin?: string | null;
+    directorCode?: string | null;
   } = {},
 ): Promise<T> {
   const hasBody = options.body !== undefined;
   const response = await fetch(path, {
     method: options.method ?? 'GET',
-    headers: buildHeaders(options.adminPin ?? null, hasBody),
+    headers: buildHeaders({
+      adminPin: options.adminPin ?? null,
+      directorCode: options.directorCode ?? null,
+      hasBody,
+    }),
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
 
@@ -105,6 +117,17 @@ export function verifyAdminPinRequest(pin: string): Promise<{ ok: boolean }> {
     method: 'POST',
     body: { pin },
   });
+}
+
+export function verifyDirectorCodeRequest(code: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/director/verify-code', {
+    method: 'POST',
+    body: { code },
+  });
+}
+
+export function fetchSettings(directorCode: string): Promise<{ settings: ClinicSettings }> {
+  return requestJson<{ settings: ClinicSettings }>('/api/settings', { directorCode });
 }
 
 export function punchStaff(payload: {
@@ -170,20 +193,20 @@ export function fetchAuditLogs(
 
 export function fetchSummary(
   month: YearMonth,
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ month: YearMonth; summaries: readonly MonthlyStaffSummary[] }> {
-  return requestJson(`/api/summary?month=${encodeURIComponent(month)}`, { adminPin });
+  return requestJson(`/api/summary?month=${encodeURIComponent(month)}`, { directorCode });
 }
 
 export async function downloadCsvExport(
   month: YearMonth,
   type: 'summary' | 'daily',
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<void> {
   const response = await fetch(
     `/api/export/csv?month=${encodeURIComponent(month)}&type=${type}`,
     {
-      headers: buildHeaders(adminPin, false),
+      headers: buildHeaders({ directorCode, hasBody: false }),
     },
   );
   if (!response.ok) {
@@ -200,8 +223,8 @@ export async function downloadCsvExport(
   URL.revokeObjectURL(objectUrl);
 }
 
-export function fetchAllStaff(adminPin: string | null): Promise<{ staff: readonly Staff[] }> {
-  return requestJson('/api/staff', { adminPin });
+export function fetchAllStaff(directorCode: string | null): Promise<{ staff: readonly Staff[] }> {
+  return requestJson('/api/staff', { directorCode });
 }
 
 export interface CreateStaffInput {
@@ -218,9 +241,9 @@ export interface CreateStaffInput {
 
 export function createStaffRequest(
   input: CreateStaffInput,
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ staff: Staff }> {
-  return requestJson('/api/staff', { method: 'POST', body: input, adminPin });
+  return requestJson('/api/staff', { method: 'POST', body: input, directorCode });
 }
 
 export interface UpdateStaffInput extends Partial<CreateStaffInput> {
@@ -230,12 +253,12 @@ export interface UpdateStaffInput extends Partial<CreateStaffInput> {
 export function updateStaffRequest(
   staffId: StaffId,
   input: UpdateStaffInput,
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ staff: Staff }> {
   return requestJson(`/api/staff/${encodeURIComponent(staffId)}`, {
     method: 'PATCH',
     body: input,
-    adminPin,
+    directorCode,
   });
 }
 
@@ -264,13 +287,14 @@ export interface UpdateSettingsInput {
   lineChannelAccessTokenAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
   lineChannelSecretAction: { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
   adminPinAction: { kind: 'keep' } | { kind: 'set'; pin: string } | { kind: 'clear' };
+  directorCodeAction?: { kind: 'keep' } | { kind: 'set'; code: string };
 }
 
 export function updateSettingsRequest(
   input: UpdateSettingsInput,
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ settings: ClinicSettings }> {
-  return requestJson('/api/settings', { method: 'PUT', body: input, adminPin });
+  return requestJson('/api/settings', { method: 'PUT', body: input, directorCode });
 }
 
 export function checkLeaveRequest(params: {
@@ -370,28 +394,28 @@ export function grantPaidLeaveApi(
 }
 
 export function fetchLocalReservations(
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ appointments: readonly ReservationAppointment[] }> {
-  return requestJson('/api/integrations/reservations', { adminPin });
+  return requestJson('/api/integrations/reservations', { directorCode });
 }
 
 export function syncLocalReservationsApi(
   appointments: readonly ReservationAppointment[],
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ ok: boolean; count: number }> {
   return requestJson('/api/integrations/reservations/sync', {
     method: 'POST',
     body: { appointments },
-    adminPin,
+    directorCode,
   });
 }
 
 export function testReservationConnectionApi(
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ ok: boolean; source: ReservationMode; message: string; sampleCount: number }> {
   return requestJson('/api/integrations/reservations/test', {
     method: 'POST',
-    adminPin,
+    directorCode,
   });
 }
 
@@ -406,11 +430,11 @@ export function resendLeaveNotificationApi(
 }
 
 export function testApprovalNotificationApi(
-  adminPin: string | null,
+  directorCode: string | null,
 ): Promise<{ ok: boolean; channel: ApprovalChannelMode; message: string }> {
   return requestJson('/api/integrations/notifications/test', {
     method: 'POST',
-    adminPin,
+    directorCode,
   });
 }
 

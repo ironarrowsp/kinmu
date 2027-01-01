@@ -6,7 +6,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServerApp } from '../server/app.ts';
-import { createDatabase, seedDemoDataIfEmpty, seedLeaveAndReservationsIfEmpty } from '../server/db.ts';
+import {
+  createDatabase,
+  DEFAULT_DIRECTOR_CODE,
+  seedDemoDataIfEmpty,
+  seedLeaveAndReservationsIfEmpty,
+} from '../server/db.ts';
 import { computeLineSignature, computeSlackSignature } from '../server/notificationAdapter.ts';
 import type {
   AttendanceRecordWithMetrics,
@@ -111,7 +116,10 @@ describe('API integration', () => {
   it('enforces staff PIN without leaking it in responses', async () => {
     const createRes = await fetch(`${baseUrl}/api/staff`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
       body: JSON.stringify({
         staffCode: 'H099',
         name: '木村 さくら',
@@ -195,13 +203,17 @@ describe('API integration', () => {
     });
     expect(leaveRes.status).toBe(200);
 
-    const summaryRes = await fetch(`${baseUrl}/api/summary?month=2026-12`);
+    const summaryRes = await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+      headers: { 'X-Director-Code': DEFAULT_DIRECTOR_CODE },
+    });
     expect(summaryRes.status).toBe(200);
     const summaryBody = (await summaryRes.json()) as { summaries: MonthlyStaffSummary[] };
     const suzuki = summaryBody.summaries.find((item) => item.staff.id === 'staff-suzuki');
     expect(suzuki?.paidLeaveDays).toBe(1);
 
-    const csvRes = await fetch(`${baseUrl}/api/export/csv?month=2026-12&type=summary`);
+    const csvRes = await fetch(`${baseUrl}/api/export/csv?month=2026-12&type=summary`, {
+      headers: { 'X-Director-Code': DEFAULT_DIRECTOR_CODE },
+    });
     expect(csvRes.status).toBe(200);
     expect(csvRes.headers.get('content-type')).toContain('text/csv');
     const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
@@ -215,7 +227,10 @@ describe('API integration', () => {
   it('protects admin endpoints when admin PIN is enabled', async () => {
     const setPinRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
       body: JSON.stringify({
         clinicName: 'さくら歯科クリニック',
         morningStart: '09:00',
@@ -232,7 +247,7 @@ describe('API integration', () => {
     const boot = (await bootRes.json()) as BootstrapPayload;
     expect(boot.settings.adminPinEnabled).toBe(true);
 
-    const deniedRes = await fetch(`${baseUrl}/api/summary?month=2026-12`);
+    const deniedRes = await fetch(`${baseUrl}/api/attendance?month=2026-12`);
     expect(deniedRes.status).toBe(401);
 
     const verifyBad = await fetch(`${baseUrl}/api/admin/verify-pin`, {
@@ -249,14 +264,123 @@ describe('API integration', () => {
     });
     expect(verifyOk.status).toBe(200);
 
-    const allowedRes = await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+    const allowedRes = await fetch(`${baseUrl}/api/attendance?month=2026-12`, {
       headers: { 'X-Admin-Pin': '2468' },
     });
     expect(allowedRes.status).toBe(200);
 
+    const summaryDeniedWithAdminPin = await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+      headers: { 'X-Admin-Pin': '2468' },
+    });
+    expect(summaryDeniedWithAdminPin.status).toBe(401);
+
     expect((await fetch(`${baseUrl}/api/leave-requests`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/paid-leave/overview`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/leave-calendar?month=2027-01`)).status).toBe(200);
+  });
+
+  it('always requires director code for summary, settings, and staff management', async () => {
+    const bootRes = await fetch(`${baseUrl}/api/bootstrap`);
+    const bootRaw = (await bootRes.json()) as { settings: Record<string, unknown> };
+    expect('reservationApiUrl' in bootRaw.settings).toBe(false);
+    expect('slackWebhookUrl' in bootRaw.settings).toBe(false);
+    expect('lineTargetId' in bootRaw.settings).toBe(false);
+    expect('dailyOvertimeThresholdMinutes' in bootRaw.settings).toBe(false);
+    expect('directorCodeIsDefault' in bootRaw.settings).toBe(false);
+
+    const protectedGets = [
+      '/api/summary?month=2026-12',
+      '/api/export/csv?month=2026-12&type=summary',
+      '/api/settings',
+      '/api/staff',
+      '/api/integrations/reservations',
+    ];
+    for (const path of protectedGets) {
+      expect((await fetch(`${baseUrl}${path}`)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${baseUrl}${path}`, {
+            headers: { 'X-Director-Code': 'wrong-code' },
+          })
+        ).status,
+      ).toBe(401);
+    }
+
+    const putSettingsDenied = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(putSettingsDenied.status).toBe(401);
+
+    const postStaffDenied = await fetch(`${baseUrl}/api/staff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(postStaffDenied.status).toBe(401);
+
+    const verifyBad = await fetch(`${baseUrl}/api/director/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '9999' }),
+    });
+    expect(verifyBad.status).toBe(401);
+
+    const verifyOk = await fetch(`${baseUrl}/api/director/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: DEFAULT_DIRECTOR_CODE }),
+    });
+    expect(verifyOk.status).toBe(200);
+
+    const initialSettingsRes = await fetch(`${baseUrl}/api/settings`, {
+      headers: { 'X-Director-Code': DEFAULT_DIRECTOR_CODE },
+    });
+    expect(initialSettingsRes.status).toBe(200);
+    const initialSettingsBody = (await initialSettingsRes.json()) as {
+      settings: { directorCodeIsDefault: boolean };
+    };
+    expect(initialSettingsBody.settings.directorCodeIsDefault).toBe(true);
+
+    const changeCodeRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
+      body: JSON.stringify({
+        clinicName: 'さくら歯科クリニック',
+        morningStart: '09:00',
+        morningEnd: '13:00',
+        afternoonStart: '14:30',
+        afternoonEnd: '18:30',
+        dailyOvertimeThresholdMinutes: 480,
+        adminPinAction: { kind: 'keep' },
+        directorCodeAction: { kind: 'set', code: 'incho2026' },
+      }),
+    });
+    expect(changeCodeRes.status).toBe(200);
+    const changedBody = (await changeCodeRes.json()) as {
+      settings: { directorCodeIsDefault: boolean };
+    };
+    expect(changedBody.settings.directorCodeIsDefault).toBe(false);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+          headers: { 'X-Director-Code': DEFAULT_DIRECTOR_CODE },
+        })
+      ).status,
+    ).toBe(401);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/summary?month=2026-12`, {
+          headers: { 'X-Director-Code': 'incho2026' },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it('enforces 30-day paid leave notice, detects patient/shortage warnings, and updates ledger', async () => {
@@ -331,7 +455,10 @@ describe('API integration', () => {
 
     const blockedSyncRes = await fetch(`${baseUrl}/api/integrations/reservations/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
       body: JSON.stringify({
         appointments: [
           {
@@ -416,7 +543,10 @@ describe('API integration', () => {
     try {
       const updateRes = await fetch(`${baseUrl}/api/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+        },
         body: JSON.stringify({
           clinicName: 'さくら歯科クリニック',
           morningStart: '09:00',
@@ -437,6 +567,7 @@ describe('API integration', () => {
 
       const testRes = await fetch(`${baseUrl}/api/integrations/reservations/test`, {
         method: 'POST',
+        headers: { 'X-Director-Code': DEFAULT_DIRECTOR_CODE },
       });
       const testBody = (await testRes.json()) as { ok: boolean; source: string };
       expect(testBody.ok).toBe(true);
@@ -496,12 +627,15 @@ describe('API integration', () => {
         expect(row?.min_staff_per_day).toBe(4);
         expect(row?.reservation_mode).toBe('mock');
         const notifRow = migrated
-          .prepare('SELECT approval_channel_mode, qr_punch_enabled, qr_token_ttl_seconds, break_punch_enabled FROM clinic_settings WHERE id = 1')
+          .prepare('SELECT approval_channel_mode, qr_punch_enabled, qr_token_ttl_seconds, break_punch_enabled, director_code_hash, director_code_is_default FROM clinic_settings WHERE id = 1')
           .get();
         expect(notifRow?.approval_channel_mode).toBe('mock');
         expect(notifRow?.qr_punch_enabled).toBe(1);
-        expect(notifRow?.qr_token_ttl_seconds).toBe(60);
+        expect(notifRow?.qr_token_ttl_seconds).toBe(600);
         expect(notifRow?.break_punch_enabled).toBe(1);
+        expect(typeof notifRow?.director_code_hash).toBe('string');
+        expect((notifRow?.director_code_hash as string).length).toBeGreaterThan(0);
+        expect(notifRow?.director_code_is_default).toBe(1);
       } finally {
         migrated.close();
       }
@@ -528,7 +662,10 @@ describe('API integration', () => {
     try {
       const settingsRes = await fetch(`${baseUrl}/api/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+        },
         body: JSON.stringify({
           clinicName: 'さくら歯科クリニック',
           morningStart: '09:00',
@@ -642,7 +779,10 @@ describe('API integration', () => {
     try {
       await fetch(`${appUrl}/api/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+        },
         body: JSON.stringify({
           clinicName: 'さくら歯科クリニック',
           morningStart: '09:00',
@@ -733,7 +873,10 @@ describe('API integration', () => {
     try {
       await fetch(`${baseUrl}/api/settings`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+        },
         body: JSON.stringify({
           clinicName: 'さくら歯科クリニック',
           morningStart: '09:00',
@@ -805,7 +948,7 @@ describe('API integration', () => {
     expect(qrRes.status).toBe(200);
     const qr = (await qrRes.json()) as QrCurrentPayload;
     expect(qr.enabled).toBe(true);
-    expect(qr.ttlSeconds).toBe(60);
+    expect(qr.ttlSeconds).toBe(600);
 
     const sessionRes = await fetch(
       `${baseUrl}/api/qr/session?token=${encodeURIComponent(qr.token)}`,
@@ -830,7 +973,7 @@ describe('API integration', () => {
     const punched = (await punchRes.json()) as AttendanceRecordWithMetrics;
     expect(punched.record.status.kind).toBe('working');
 
-    currentNow = '2026-12-24T00:05:00.000Z' as IsoTimestamp;
+    currentNow = '2026-12-24T00:11:00.000Z' as IsoTimestamp;
     const expiredRes = await fetch(`${baseUrl}/api/qr/punch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -844,7 +987,10 @@ describe('API integration', () => {
 
     const disableRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
       body: JSON.stringify({
         clinicName: 'さくら歯科クリニック',
         morningStart: '09:00',
@@ -882,7 +1028,10 @@ describe('API integration', () => {
   it('enforces clock-in/clock-out only mode when breakPunchEnabled is false', async () => {
     const updateRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Director-Code': DEFAULT_DIRECTOR_CODE,
+      },
       body: JSON.stringify({
         clinicName: 'さくら歯科クリニック',
         morningStart: '09:00',

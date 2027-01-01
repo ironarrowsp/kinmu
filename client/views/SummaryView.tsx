@@ -16,7 +16,7 @@ import {
 interface SummaryViewProps {
   month: YearMonth;
   onMonthChange: (month: YearMonth) => void;
-  adminPin: string | null;
+  directorCode: string;
   onUnauthorized: () => void;
   onNotify: (text: string, tone: 'success' | 'error' | 'info') => void;
 }
@@ -24,7 +24,7 @@ interface SummaryViewProps {
 export function SummaryView({
   month,
   onMonthChange,
-  adminPin,
+  directorCode,
   onUnauthorized,
   onNotify,
 }: SummaryViewProps) {
@@ -35,10 +35,14 @@ export function SummaryView({
   const [downloading, setDownloading] = useState<'summary' | 'daily' | null>(null);
 
   const loadSummary = useCallback(async () => {
+    if (!directorCode) {
+      onUnauthorized();
+      return;
+    }
     setLoading(true);
     setErrorText(null);
     try {
-      const data = await fetchSummary(month, adminPin);
+      const data = await fetchSummary(month, directorCode);
       setSummaries(data.summaries);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -49,7 +53,7 @@ export function SummaryView({
     } finally {
       setLoading(false);
     }
-  }, [month, adminPin, onUnauthorized]);
+  }, [month, directorCode, onUnauthorized]);
 
   useEffect(() => {
     void loadSummary();
@@ -68,7 +72,7 @@ export function SummaryView({
   const handleDownload = async (type: 'summary' | 'daily'): Promise<void> => {
     setDownloading(type);
     try {
-      await downloadCsvExport(month, type, adminPin);
+      await downloadCsvExport(month, type, directorCode);
       onNotify(
         type === 'summary'
           ? '月次集計CSVをダウンロードしました。'

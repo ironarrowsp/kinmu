@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, fetchBootstrap, verifyAdminPinRequest } from './api.ts';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  ApiError,
+  fetchBootstrap,
+  verifyAdminPinRequest,
+  verifyDirectorCodeRequest,
+} from './api.ts';
 import { ModalDialog } from './components/ModalDialog.tsx';
 import { PinPad } from './components/PinPad.tsx';
 import { ToastHost, type ToastMessage, type ToastTone } from './components/ToastHost.tsx';
@@ -14,13 +19,14 @@ import { toJstYearMonth } from '../shared/domain/time.ts';
 import type { BootstrapPayload, YearMonth } from '../shared/domain/types.ts';
 
 type TabKey = 'kiosk' | 'leave' | 'attendance' | 'summary' | 'settings';
+type TabAccess = 'public' | 'admin' | 'director';
 
-const NAV_ITEMS: readonly { key: TabKey; label: string; protected: boolean }[] = [
-  { key: 'kiosk', label: '打刻', protected: false },
-  { key: 'leave', label: '有給・休暇管理', protected: false },
-  { key: 'attendance', label: '勤怠一覧・修正', protected: true },
-  { key: 'summary', label: '月次集計・CSV', protected: true },
-  { key: 'settings', label: '設定', protected: true },
+const NAV_ITEMS: readonly { key: TabKey; label: string; access: TabAccess }[] = [
+  { key: 'kiosk', label: '打刻', access: 'public' },
+  { key: 'leave', label: '有給・休暇管理', access: 'public' },
+  { key: 'attendance', label: '勤怠一覧・修正', access: 'admin' },
+  { key: 'summary', label: '月次集計・CSV', access: 'director' },
+  { key: 'settings', label: '設定', access: 'director' },
 ];
 
 export function App() {
@@ -46,6 +52,20 @@ function ClinicDashboardApp() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
+
+  const [unlockedDirectorCode, setUnlockedDirectorCode] = useState<string | null>(null);
+  const [pendingDirectorTab, setPendingDirectorTab] = useState<'summary' | 'settings' | null>(null);
+  const [directorModalOpen, setDirectorModalOpen] = useState(false);
+  const [directorCodeInput, setDirectorCodeInput] = useState('');
+  const [directorCodeError, setDirectorCodeError] = useState<string | null>(null);
+  const [verifyingDirector, setVerifyingDirector] = useState(false);
+  const directorCodeInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (directorModalOpen) {
+      directorCodeInputRef.current?.focus();
+    }
+  }, [directorModalOpen]);
 
   const [toasts, setToasts] = useState<readonly ToastMessage[]>([]);
   const toastIdRef = useRef(1);
@@ -96,7 +116,19 @@ function ClinicDashboardApp() {
 
   const handleSelectTab = (tab: TabKey): void => {
     const navItem = NAV_ITEMS.find((item) => item.key === tab);
-    if (navItem?.protected && bootstrap?.settings.adminPinEnabled && !unlockedAdminPin) {
+    if (navItem?.access === 'director' && !unlockedDirectorCode) {
+      setPendingDirectorTab(tab as 'summary' | 'settings');
+      setDirectorModalOpen(true);
+      setDirectorCodeInput('');
+      setDirectorCodeError(null);
+      return;
+    }
+    if (
+      navItem?.access === 'admin' &&
+      bootstrap?.settings.adminPinEnabled &&
+      !unlockedAdminPin &&
+      !unlockedDirectorCode
+    ) {
       pendingActionRef.current = null;
       setPendingTab(tab);
       setPinModalOpen(true);
@@ -107,19 +139,62 @@ function ClinicDashboardApp() {
     setActiveTab(tab);
   };
 
-  const requestAdminUnlock = useCallback((onUnlocked: (pin: string) => void) => {
-    pendingActionRef.current = onUnlocked;
-    setPendingTab(null);
-    setPinModalOpen(true);
-    setPinInput('');
-    setPinError(null);
-  }, []);
+  const requestAdminUnlock = useCallback(
+    (onUnlocked: (pin: string) => void) => {
+      pendingActionRef.current = onUnlocked;
+      setPendingTab(null);
+      setPinModalOpen(true);
+      setPinInput('');
+      setPinError(null);
+    },
+    [],
+  );
 
   const handleUnauthorized = useCallback(() => {
     setUnlockedAdminPin(null);
     setActiveTab('kiosk');
     notify('管理者PINの認証が必要です。', 'error');
   }, [notify]);
+
+  const handleDirectorUnauthorized = useCallback(() => {
+    setUnlockedDirectorCode(null);
+    setActiveTab('kiosk');
+    notify('院長コードの認証が必要です。', 'error');
+  }, [notify]);
+
+  const closeDirectorModal = (): void => {
+    setDirectorModalOpen(false);
+    setPendingDirectorTab(null);
+    setDirectorCodeInput('');
+    setDirectorCodeError(null);
+  };
+
+  const handleDirectorUnlockSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!directorCodeInput.trim()) {
+      setDirectorCodeError('院長コードを入力してください。');
+      return;
+    }
+    setVerifyingDirector(true);
+    setDirectorCodeError(null);
+    try {
+      await verifyDirectorCodeRequest(directorCodeInput);
+      const verifiedCode = directorCodeInput;
+      const nextTab = pendingDirectorTab;
+      setUnlockedDirectorCode(verifiedCode);
+      closeDirectorModal();
+      if (nextTab) {
+        setActiveTab(nextTab);
+      }
+      notify('院長専用モードを解除しました。', 'success');
+    } catch (error) {
+      setDirectorCodeError(
+        error instanceof ApiError ? error.message : '院長コードの確認に失敗しました。',
+      );
+    } finally {
+      setVerifyingDirector(false);
+    }
+  };
 
   const closePinModal = (): void => {
     setPinModalOpen(false);
@@ -205,23 +280,44 @@ function ClinicDashboardApp() {
           </div>
 
           <nav className="nav-tabs" aria-label="メインナビゲーション">
-            {NAV_ITEMS.map((item) => (
+            {NAV_ITEMS.map((item) => {
+              const isLocked =
+                (item.access === 'director' && !unlockedDirectorCode) ||
+                (item.access === 'admin' &&
+                  bootstrap.settings.adminPinEnabled &&
+                  !unlockedAdminPin &&
+                  !unlockedDirectorCode);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className="nav-tab"
+                  aria-current={activeTab === item.key ? 'page' : undefined}
+                  onClick={() => handleSelectTab(item.key)}
+                >
+                  {item.label}
+                  {isLocked ? (
+                    <span aria-hidden="true" style={{ fontSize: '0.8em' }}>
+                      🔒
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+            {unlockedDirectorCode ? (
               <button
-                key={item.key}
                 type="button"
-                className="nav-tab"
-                aria-current={activeTab === item.key ? 'page' : undefined}
-                onClick={() => handleSelectTab(item.key)}
+                className="lock-btn"
+                onClick={() => {
+                  setUnlockedDirectorCode(null);
+                  setUnlockedAdminPin(null);
+                  setActiveTab('kiosk');
+                  notify('院長専用モードをロックしました。', 'info');
+                }}
               >
-                {item.label}
-                {item.protected && bootstrap.settings.adminPinEnabled && !unlockedAdminPin ? (
-                  <span aria-hidden="true" style={{ fontSize: '0.8em' }}>
-                    🔒
-                  </span>
-                ) : null}
+                院長ロック
               </button>
-            ))}
-            {bootstrap.settings.adminPinEnabled && unlockedAdminPin ? (
+            ) : bootstrap.settings.adminPinEnabled && unlockedAdminPin ? (
               <button
                 type="button"
                 className="lock-btn"
@@ -275,27 +371,83 @@ function ClinicDashboardApp() {
           />
         ) : null}
 
-        {activeTab === 'summary' ? (
+        {activeTab === 'summary' && unlockedDirectorCode ? (
           <SummaryView
             month={selectedMonth}
             onMonthChange={setSelectedMonth}
-            adminPin={unlockedAdminPin}
-            onUnauthorized={handleUnauthorized}
+            directorCode={unlockedDirectorCode}
+            onUnauthorized={handleDirectorUnauthorized}
             onNotify={notify}
           />
         ) : null}
 
-        {activeTab === 'settings' ? (
+        {activeTab === 'settings' && unlockedDirectorCode ? (
           <SettingsView
-            settings={bootstrap.settings}
-            adminPin={unlockedAdminPin}
+            directorCode={unlockedDirectorCode}
+            onDirectorCodeUpdated={(nextCode) => setUnlockedDirectorCode(nextCode)}
             onAdminPinUpdated={(nextPin) => setUnlockedAdminPin(nextPin)}
-            onUnauthorized={handleUnauthorized}
+            onUnauthorized={handleDirectorUnauthorized}
             onDataChanged={refreshBootstrap}
             onNotify={notify}
           />
         ) : null}
       </main>
+
+      <ModalDialog
+        open={directorModalOpen}
+        title="院長専用アクセス認証"
+        onClose={closeDirectorModal}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={closeDirectorModal}
+            >
+              キャンセル
+            </button>
+            <button
+              type="submit"
+              form="director-auth-form"
+              className="btn btn-primary"
+              disabled={verifyingDirector || !directorCodeInput.trim()}
+            >
+              {verifyingDirector ? '確認中...' : '解除する'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="director-auth-form"
+          onSubmit={(event) => void handleDirectorUnlockSubmit(event)}
+          style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}
+        >
+          <p className="hint" style={{ margin: 0 }}>
+            月次集計・設定は院長専用です。院長コードを入力してください。
+          </p>
+          <div className="field">
+            <label htmlFor="director-code-input">院長コード</label>
+            <input
+              ref={directorCodeInputRef}
+              id="director-code-input"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={directorCodeInput}
+              onChange={(event) => {
+                setDirectorCodeInput(event.target.value);
+                setDirectorCodeError(null);
+              }}
+              placeholder="院長コードを入力"
+            />
+          </div>
+          {directorCodeError ? (
+            <div className="inline-alert" role="alert">
+              {directorCodeError}
+            </div>
+          ) : null}
+        </form>
+      </ModalDialog>
 
       <ModalDialog
         open={pinModalOpen}

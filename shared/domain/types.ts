@@ -331,6 +331,7 @@ export interface ClinicSettings {
   readonly afternoonEnd: TimeHHMM;
   readonly dailyOvertimeThresholdMinutes: number;
   readonly adminPinEnabled: boolean;
+  readonly directorCodeIsDefault: boolean;
   readonly paidLeaveNoticeDays: number;
   readonly minStaffPerDay: number;
   readonly minStaffByRole: Record<StaffRole, number>;
@@ -398,8 +399,25 @@ export interface MonthlyStaffSummary {
   readonly anomalyCount: number;
 }
 
+export interface PublicClinicSettings {
+  readonly clinicName: string;
+  readonly morningStart: TimeHHMM;
+  readonly morningEnd: TimeHHMM;
+  readonly afternoonStart: TimeHHMM;
+  readonly afternoonEnd: TimeHHMM;
+  readonly adminPinEnabled: boolean;
+  readonly paidLeaveNoticeDays: number;
+  readonly minStaffPerDay: number;
+  readonly qrPunchEnabled: boolean;
+  readonly qrTokenTtlSeconds: number;
+  readonly qrBaseUrl: string;
+  readonly breakPunchEnabled: boolean;
+  readonly approvalChannelMode: ApprovalChannelMode;
+  readonly updatedAt: IsoTimestamp;
+}
+
 export interface BootstrapPayload {
-  readonly settings: ClinicSettings;
+  readonly settings: PublicClinicSettings;
   readonly staff: readonly Staff[];
   readonly today: IsoDate;
   readonly now: IsoTimestamp;

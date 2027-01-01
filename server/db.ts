@@ -17,6 +17,13 @@ import type {
   WorkStatus,
 } from '../shared/domain/types.ts';
 
+export const DEFAULT_DIRECTOR_CODE = '1234';
+
+function getInitialDirectorCode(): string {
+  const fromEnv = process.env.KINMU_DIRECTOR_CODE?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DIRECTOR_CODE;
+}
+
 export function hashPin(pin: string): string {
   const salt = randomBytes(16).toString('hex');
   const derived = scryptSync(pin, salt, 32).toString('hex');
@@ -74,6 +81,8 @@ export function createDatabase(dbPath: string): DatabaseSync {
       afternoon_end TEXT NOT NULL,
       daily_overtime_threshold_minutes INTEGER NOT NULL,
       admin_pin_hash TEXT,
+      director_code_hash TEXT NOT NULL DEFAULT '',
+      director_code_is_default INTEGER NOT NULL DEFAULT 1 CHECK (director_code_is_default IN (0, 1)),
       paid_leave_notice_days INTEGER NOT NULL DEFAULT 30,
       min_staff_per_day INTEGER NOT NULL DEFAULT 4,
       min_staff_by_role_json TEXT NOT NULL DEFAULT '{"dentist":1,"hygienist":1,"assistant":1,"receptionist":1}',
@@ -82,7 +91,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
       reservation_block_api_url TEXT NOT NULL DEFAULT '',
       reservation_api_token TEXT,
       qr_punch_enabled INTEGER NOT NULL DEFAULT 1 CHECK (qr_punch_enabled IN (0, 1)),
-      qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 60,
+      qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 600,
       qr_base_url TEXT NOT NULL DEFAULT '',
       qr_secret TEXT NOT NULL DEFAULT '',
       break_punch_enabled INTEGER NOT NULL DEFAULT 1 CHECK (break_punch_enabled IN (0, 1)),
@@ -274,7 +283,7 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
     },
     {
       name: 'qr_token_ttl_seconds',
-      sql: 'ALTER TABLE clinic_settings ADD COLUMN qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 60',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN qr_token_ttl_seconds INTEGER NOT NULL DEFAULT 600',
     },
     {
       name: 'qr_base_url',
@@ -312,6 +321,14 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
       name: 'line_channel_secret',
       sql: 'ALTER TABLE clinic_settings ADD COLUMN line_channel_secret TEXT',
     },
+    {
+      name: 'director_code_hash',
+      sql: `ALTER TABLE clinic_settings ADD COLUMN director_code_hash TEXT NOT NULL DEFAULT ''`,
+    },
+    {
+      name: 'director_code_is_default',
+      sql: 'ALTER TABLE clinic_settings ADD COLUMN director_code_is_default INTEGER NOT NULL DEFAULT 1 CHECK (director_code_is_default IN (0, 1))',
+    },
   ];
 
   for (const addition of additions) {
@@ -323,6 +340,9 @@ function migrateClinicSettingsColumns(db: DatabaseSync): void {
   db.prepare(`UPDATE clinic_settings SET qr_secret = ? WHERE qr_secret = ''`).run(
     generateQrSecret(),
   );
+  db.prepare(
+    `UPDATE clinic_settings SET director_code_hash = ?, director_code_is_default = 1 WHERE director_code_hash = ''`,
+  ).run(hashPin(getInitialDirectorCode()));
 }
 
 function getRecentWeekdays(today: IsoDate, count: number): readonly IsoDate[] {
@@ -346,9 +366,20 @@ export function seedDemoDataIfEmpty(db: DatabaseSync, now: IsoTimestamp): void {
     db.prepare(
       `INSERT INTO clinic_settings (
         id, clinic_name, morning_start, morning_end, afternoon_start, afternoon_end,
-        daily_overtime_threshold_minutes, admin_pin_hash, qr_secret, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    ).run('さくら歯科クリニック', '09:00', '13:00', '14:30', '18:30', 480, generateQrSecret(), now);
+        daily_overtime_threshold_minutes, admin_pin_hash, director_code_hash, director_code_is_default,
+        qr_secret, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
+    ).run(
+      'さくら歯科クリニック',
+      '09:00',
+      '13:00',
+      '14:30',
+      '18:30',
+      480,
+      hashPin(getInitialDirectorCode()),
+      generateQrSecret(),
+      now,
+    );
   }
 
   const staffCountRow = db.prepare('SELECT COUNT(*) AS count FROM staff').get();

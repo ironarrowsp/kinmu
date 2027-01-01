@@ -207,6 +207,46 @@ textarea {
   padding: 1.25rem;
 }
 
+.kiosk-top-shell {
+  container: kiosk-top / inline-size;
+  margin-block-end: 1.25rem;
+}
+
+.kiosk-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: stretch;
+}
+
+.kiosk-top-row > .hero-card,
+.kiosk-top-row > .qr-panel {
+  margin-block-end: 0;
+  min-inline-size: 0;
+}
+
+@container kiosk-top (inline-size >= 640px) {
+  .kiosk-top-row:has(.qr-panel) {
+    grid-template-columns: minmax(220px, 0.85fr) minmax(320px, 1.35fr);
+  }
+}
+
+.kiosk-top-row > .qr-panel {
+  gap: 1rem;
+  padding: 1rem 1.15rem;
+}
+
+.kiosk-top-row .qr-image,
+.kiosk-top-row .qr-placeholder {
+  inline-size: 136px;
+  block-size: 136px;
+  aspect-ratio: 1;
+}
+
+.kiosk-top-row .qr-info {
+  min-inline-size: 170px;
+}
+
 .hero-card {
   background: linear-gradient(135deg, #0f766e 0%, #0e6f78 60%, #0369a1 100%);
   color: #ffffff;
@@ -1554,6 +1594,14 @@ dialog::backdrop {
     min-height: 38px;
     padding: 0.35rem 0.7rem;
     font-size: 0.84rem;
+  }
+
+  .kiosk-top-shell {
+    margin-block-end: 0.75rem;
+  }
+
+  .kiosk-top-row {
+    gap: 0.75rem;
   }
 
   .hero-card {
